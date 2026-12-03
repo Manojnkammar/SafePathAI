@@ -1,3 +1,4 @@
+
 package expo.modules.safepathble
 
 import android.annotation.SuppressLint
@@ -108,17 +109,27 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun startBle(deviceName: String) {
     val bluetoothAdapter = adapter
-    if (!bluetoothAdapter.isEnabled) throw IllegalStateException("Turn on Bluetooth to connect to nearby SafePath devices.")
+
+    if (!bluetoothAdapter.isEnabled) {
+      throw IllegalStateException("Turn on Bluetooth to connect to nearby SafePath devices.")
+    }
+
     if (!bluetoothAdapter.isMultipleAdvertisementSupported || bluetoothAdapter.bluetoothLeAdvertiser == null) {
       throw IllegalStateException("This device cannot advertise a SafePath Bluetooth connection.")
     }
 
     localDeviceName = deviceName.trim().take(24).ifBlank { "SafePath device" }
+
     if (gattServer == null) {
       gattServer = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
         .openGattServer(context, gattServerCallback)
         ?: throw IllegalStateException("Could not start the Bluetooth message service.")
-      val service = BluetoothGattService(PEER_SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+      val service = BluetoothGattService(
+        PEER_SERVICE_UUID,
+        BluetoothGattService.SERVICE_TYPE_PRIMARY
+      )
+
       service.addCharacteristic(
         BluetoothGattCharacteristic(
           MESSAGE_CHARACTERISTIC_UUID,
@@ -126,6 +137,7 @@ class SafePathBleModule : Module() {
           BluetoothGattCharacteristic.PERMISSION_WRITE
         )
       )
+
       service.addCharacteristic(
         BluetoothGattCharacteristic(
           IDENTITY_CHARACTERISTIC_UUID,
@@ -133,14 +145,17 @@ class SafePathBleModule : Module() {
           BluetoothGattCharacteristic.PERMISSION_READ
         )
       )
+
       gattServiceReady = false
       advertiseAfterServiceAdded = true
+
       if (!gattServer!!.addService(service)) {
         advertiseAfterServiceAdded = false
         gattServer?.close()
         gattServer = null
         throw IllegalStateException("Could not register the SafePath Bluetooth service.")
       }
+
       return
     }
 
@@ -150,6 +165,10 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun startAdvertising(bluetoothAdapter: BluetoothAdapter) {
     if (advertiserCallback != null || !gattServiceReady) return
+
+    val advertiser = bluetoothAdapter.bluetoothLeAdvertiser
+      ?: throw IllegalStateException("Bluetooth advertising is unavailable on this device.")
+
     val callback = object : AdvertiseCallback() {
       override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
         sendEvent("onBluetoothStatus", mapOf("ready" to true))
@@ -157,11 +176,16 @@ class SafePathBleModule : Module() {
 
       override fun onStartFailure(errorCode: Int) {
         advertiserCallback = null
-        sendEvent("onBluetoothStatus", mapOf("ready" to false, "error" to "advertising:$errorCode"))
+        sendEvent(
+          "onBluetoothStatus",
+          mapOf("ready" to false, "error" to "advertising:$errorCode")
+        )
       }
     }
+
     advertiserCallback = callback
-    bluetoothAdapter.bluetoothLeAdvertiser.startAdvertising(
+
+    advertiser.startAdvertising(
       AdvertiseSettings.Builder()
         .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
         .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
@@ -178,23 +202,36 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun startBleScan(durationMs: Long) {
     if (scanCallback != null) return
+
     val scanner = adapter.bluetoothLeScanner
       ?: throw IllegalStateException("Bluetooth scanning is unavailable on this device.")
+
     val callback = object : ScanCallback() {
       override fun onScanResult(callbackType: Int, result: ScanResult) = publishPeer(result)
-      override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach(::publishPeer)
+
+      override fun onBatchScanResults(results: MutableList<ScanResult>) {
+        results.forEach(::publishPeer)
+      }
+
       override fun onScanFailed(errorCode: Int) {
         scanCallback = null
-        sendEvent("onPeerConnection", mapOf("id" to "", "connected" to false, "error" to "scan:$errorCode"))
+        sendEvent(
+          "onPeerConnection",
+          mapOf("id" to "", "connected" to false, "error" to "scan:$errorCode")
+        )
       }
     }
+
     scanCallback = callback
+
     scanner.startScan(
       listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(PEER_SERVICE_UUID)).build()),
       ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
       callback
     )
+
     scanStopRunnable?.let(handler::removeCallbacks)
+
     val stopRunnable = Runnable { stopBleScan() }
     scanStopRunnable = stopRunnable
     handler.postDelayed(stopRunnable, durationMs.coerceIn(1_000L, 30_000L))
@@ -203,8 +240,11 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun publishPeer(result: ScanResult) {
     val device = result.device ?: return
+
     if (device.address == adapter.address) return
+
     val name = result.scanRecord?.deviceName ?: device.name ?: "SafePath device"
+
     sendEvent(
       "onPeerFound",
       mapOf("id" to device.address, "name" to name.take(40), "rssi" to result.rssi)
@@ -214,18 +254,27 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun stopBleScan() {
     val callback = scanCallback ?: return
+
     scanCallback = null
     scanStopRunnable?.let(handler::removeCallbacks)
     scanStopRunnable = null
+
     adapter.bluetoothLeScanner?.stopScan(callback)
   }
 
   @SuppressLint("MissingPermission")
   private fun connectToPeer(deviceId: String) {
     if (remoteConnections.containsKey(deviceId)) return
+
     val device = adapter.getRemoteDevice(deviceId)
-    val gatt = device.connectGatt(context, false, remoteGattCallback, BluetoothDevice.TRANSPORT_LE)
-      ?: throw IllegalStateException("Could not connect to this Bluetooth device.")
+
+    val gatt = device.connectGatt(
+      context,
+      false,
+      remoteGattCallback,
+      BluetoothDevice.TRANSPORT_LE
+    ) ?: throw IllegalStateException("Could not connect to this Bluetooth device.")
+
     remoteConnections[deviceId] = RemoteConnection(gatt)
   }
 
@@ -233,6 +282,7 @@ class SafePathBleModule : Module() {
     @SuppressLint("MissingPermission")
     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
       val id = gatt.device.address
+
       if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
         remoteConnections[id]?.gatt?.requestMtu(247)
         gatt.discoverServices()
@@ -244,24 +294,32 @@ class SafePathBleModule : Module() {
     }
 
     override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-      if (status == BluetoothGatt.GATT_SUCCESS) remoteConnections[gatt.device.address]?.mtu = mtu
+      if (status == BluetoothGatt.GATT_SUCCESS) {
+        remoteConnections[gatt.device.address]?.mtu = mtu
+      }
     }
 
     override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
       val connection = remoteConnections[gatt.device.address] ?: return
+
       val characteristic = gatt.getService(PEER_SERVICE_UUID)
         ?.getCharacteristic(MESSAGE_CHARACTERISTIC_UUID)
+
       if (status != BluetoothGatt.GATT_SUCCESS || characteristic == null) {
         remoteConnections.remove(gatt.device.address)
         emitConnection(gatt.device.address, false)
         gatt.disconnect()
         return
       }
+
       connection.messageCharacteristic = characteristic
       emitConnection(gatt.device.address, true)
-      gatt.getService(PEER_SERVICE_UUID)?.getCharacteristic(IDENTITY_CHARACTERISTIC_UUID)?.let {
-        gatt.readCharacteristic(it)
-      }
+
+      gatt.getService(PEER_SERVICE_UUID)
+        ?.getCharacteristic(IDENTITY_CHARACTERISTIC_UUID)
+        ?.let {
+          gatt.readCharacteristic(it)
+        }
     }
 
     override fun onCharacteristicRead(
@@ -271,7 +329,11 @@ class SafePathBleModule : Module() {
     ) {
       if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == IDENTITY_CHARACTERISTIC_UUID) {
         val name = characteristic.value?.toString(StandardCharsets.UTF_8) ?: return
-        sendEvent("onPeerConnection", mapOf("id" to gatt.device.address, "connected" to true, "name" to name))
+
+        sendEvent(
+          "onPeerConnection",
+          mapOf("id" to gatt.device.address, "connected" to true, "name" to name)
+        )
       }
     }
 
@@ -282,16 +344,23 @@ class SafePathBleModule : Module() {
     ) {
       val connection = remoteConnections[gatt.device.address] ?: return
       val transfer = connection.transfers.firstOrNull() ?: return
+
       if (status != BluetoothGatt.GATT_SUCCESS) {
         connection.transfers.removeFirst()
-        transfer.promise.reject("BLE_WRITE_FAILED", "Bluetooth did not confirm delivery to ${gatt.device.name ?: "the peer"}.", null)
+        transfer.promise.reject(
+          "BLE_WRITE_FAILED",
+          "Bluetooth did not confirm delivery to ${gatt.device.name ?: "the peer"}.",
+          null
+        )
       } else {
         transfer.nextChunk += 1
+
         if (transfer.nextChunk >= transfer.chunks.size) {
           connection.transfers.removeFirst()
           transfer.promise.resolve(true)
         }
       }
+
       writeNextChunk(gatt.device.address, connection)
     }
   }
@@ -299,9 +368,12 @@ class SafePathBleModule : Module() {
   private val gattServerCallback = object : BluetoothGattServerCallback() {
     override fun onServiceAdded(status: Int, service: BluetoothGattService) {
       if (service.uuid != PEER_SERVICE_UUID) return
+
       gattServiceReady = status == BluetoothGatt.GATT_SUCCESS
+
       if (advertiseAfterServiceAdded) {
         advertiseAfterServiceAdded = false
+
         if (gattServiceReady) {
           try {
             startAdvertising(adapter)
@@ -312,14 +384,24 @@ class SafePathBleModule : Module() {
             )
           }
         } else {
-          sendEvent("onBluetoothStatus", mapOf("ready" to false, "error" to "service_registration_failed"))
+          sendEvent(
+            "onBluetoothStatus",
+            mapOf("ready" to false, "error" to "service_registration_failed")
+          )
         }
       }
     }
 
     @SuppressLint("MissingPermission")
-    override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-      emitConnection(device.address, newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS)
+    override fun onConnectionStateChange(
+      device: BluetoothDevice,
+      status: Int,
+      newState: Int
+    ) {
+      emitConnection(
+        device.address,
+        newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS
+      )
     }
 
     override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
@@ -333,14 +415,34 @@ class SafePathBleModule : Module() {
       characteristic: BluetoothGattCharacteristic
     ) {
       if (characteristic.uuid != IDENTITY_CHARACTERISTIC_UUID) {
-        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+        gattServer?.sendResponse(
+          device,
+          requestId,
+          BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
+          offset,
+          null
+        )
         return
       }
+
       val value = localDeviceName.toByteArray(StandardCharsets.UTF_8)
+
       if (offset > value.size) {
-        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+        gattServer?.sendResponse(
+          device,
+          requestId,
+          BluetoothGatt.GATT_INVALID_OFFSET,
+          offset,
+          null
+        )
       } else {
-        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset, value.size))
+        gattServer?.sendResponse(
+          device,
+          requestId,
+          BluetoothGatt.GATT_SUCCESS,
+          offset,
+          value.copyOfRange(offset, value.size)
+        )
       }
     }
 
@@ -355,12 +457,28 @@ class SafePathBleModule : Module() {
     ) {
       if (characteristic.uuid != MESSAGE_CHARACTERISTIC_UUID || offset != 0 || value.size < 4) {
         if (responseNeeded) {
-          gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+          gattServer?.sendResponse(
+            device,
+            requestId,
+            BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
+            offset,
+            null
+          )
         }
         return
       }
+
       processIncomingChunk(device.address, value)
-      if (responseNeeded) gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+
+      if (responseNeeded) {
+        gattServer?.sendResponse(
+          device,
+          requestId,
+          BluetoothGatt.GATT_SUCCESS,
+          0,
+          null
+        )
+      }
     }
   }
 
@@ -368,17 +486,27 @@ class SafePathBleModule : Module() {
     val messageId = ((value[0].toInt() and 0xff) shl 8) or (value[1].toInt() and 0xff)
     val sequence = value[2].toInt() and 0xff
     val total = value[3].toInt() and 0xff
+
     if (total == 0 || sequence >= total) return
+
     val key = "$deviceId:$messageId"
-    val assembly = assemblies.computeIfAbsent(key) { MessageAssembly(total, arrayOfNulls(total)) }
+    val assembly = assemblies.computeIfAbsent(key) {
+      MessageAssembly(total, arrayOfNulls(total))
+    }
+
     if (assembly.totalChunks != total) {
       assemblies.remove(key)
       return
     }
+
     assembly.chunks[sequence] = value.copyOfRange(4, value.size)
+
     if (assembly.chunks.all { it != null }) {
-      val bytes = assembly.chunks.filterNotNull().fold(ByteArray(0)) { acc, chunk -> acc + chunk }
+      val bytes = assembly.chunks.filterNotNull()
+        .fold(ByteArray(0)) { acc, chunk -> acc + chunk }
+
       assemblies.remove(key)
+
       sendEvent(
         "onMessageReceived",
         mapOf("id" to deviceId, "text" to bytes.toString(StandardCharsets.UTF_8))
@@ -388,26 +516,33 @@ class SafePathBleModule : Module() {
 
   private fun enqueueMessage(deviceId: String, text: String, promise: Promise) {
     val bytes = text.toByteArray(StandardCharsets.UTF_8)
+
     if (bytes.isEmpty() || bytes.size > MESSAGE_LIMIT_BYTES) {
       promise.reject("INVALID_MESSAGE", "Enter a message up to 4096 UTF-8 bytes.", null)
       return
     }
+
     val connection = remoteConnections[deviceId]
+
     if (connection?.messageCharacteristic == null) {
       promise.reject("PEER_NOT_CONNECTED", "This saved device is not connected.", null)
       return
     }
+
     val messageId = (System.nanoTime() and 0xffff).toInt()
     val mtuPayload = (connection.mtu - 3).coerceAtLeast(20)
     val chunkPayloadSize = mtuPayload - 4
     val total = (bytes.size + chunkPayloadSize - 1) / chunkPayloadSize
+
     if (total > 255) {
       promise.reject("MESSAGE_TOO_LARGE", "The message exceeds the Bluetooth transfer limit.", null)
       return
     }
+
     val chunks = (0 until total).map { sequence ->
       val from = sequence * chunkPayloadSize
       val to = min(bytes.size, from + chunkPayloadSize)
+
       ByteBuffer.allocate(4 + to - from)
         .put(((messageId shr 8) and 0xff).toByte())
         .put((messageId and 0xff).toByte())
@@ -416,6 +551,7 @@ class SafePathBleModule : Module() {
         .put(bytes, from, to - from)
         .array()
     }
+
     connection.transfers.addLast(PendingTransfer(chunks, promise))
     writeNextChunk(deviceId, connection)
   }
@@ -425,6 +561,7 @@ class SafePathBleModule : Module() {
     val transfer = connection.transfers.firstOrNull() ?: return
     val characteristic = connection.messageCharacteristic ?: return
     val chunk = transfer.chunks[transfer.nextChunk]
+
     val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       connection.gatt.writeCharacteristic(
         characteristic,
@@ -434,14 +571,21 @@ class SafePathBleModule : Module() {
     } else {
       @Suppress("DEPRECATION")
       characteristic.value = chunk
+
       @Suppress("DEPRECATION")
       characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+
       @Suppress("DEPRECATION")
       connection.gatt.writeCharacteristic(characteristic)
     }
+
     if (!accepted) {
       connection.transfers.removeFirst()
-      transfer.promise.reject("BLE_WRITE_FAILED", "Bluetooth could not queue the message.", null)
+      transfer.promise.reject(
+        "BLE_WRITE_FAILED",
+        "Bluetooth could not queue the message.",
+        null
+      )
       writeNextChunk(deviceId, connection)
     }
   }
@@ -453,22 +597,36 @@ class SafePathBleModule : Module() {
   @SuppressLint("MissingPermission")
   private fun stopBle() {
     stopBleScan()
+
     scanStopRunnable?.let(handler::removeCallbacks)
     scanStopRunnable = null
-    advertiserCallback?.let { adapter.bluetoothLeAdvertiser?.stopAdvertising(it) }
+
+    advertiserCallback?.let { callback ->
+      adapter.bluetoothLeAdvertiser?.stopAdvertising(callback)
+    }
+
     advertiserCallback = null
     advertiseAfterServiceAdded = false
     gattServiceReady = false
-    remoteConnections.values.forEach {
-      it.transfers.forEach { transfer ->
-        transfer.promise.reject("BLE_STOPPED", "Bluetooth communication was stopped.", null)
+
+    remoteConnections.values.forEach { connection ->
+      connection.transfers.forEach { transfer ->
+        transfer.promise.reject(
+          "BLE_STOPPED",
+          "Bluetooth communication was stopped.",
+          null
+        )
       }
-      it.gatt.disconnect()
-      it.gatt.close()
+
+      connection.gatt.disconnect()
+      connection.gatt.close()
     }
+
     remoteConnections.clear()
+
     gattServer?.close()
     gattServer = null
+
     assemblies.clear()
   }
 }

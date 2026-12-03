@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -100,6 +101,94 @@ class UserOut(BaseModel):
     phone_number: str | None
     auth_provider: str
     created_at: datetime
+
+
+class AuthSessionOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class EmergencyContactProfile(BaseModel):
+    id: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=120)
+    phone: str = Field(min_length=1, max_length=30)
+
+
+class SavedPlaceProfile(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class EmergencyDetailsProfile(BaseModel):
+    name: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=30)
+    blood_group: str = Field(default="", max_length=8)
+    notes: str = Field(default="", max_length=2000)
+    share_info: bool = True
+
+
+class AccountProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, max_length=120)
+    phone_number: str | None = Field(default=None, max_length=30)
+    vehicle_number: str | None = Field(default=None, max_length=16)
+    emergency_contacts: list[EmergencyContactProfile] | None = None
+    saved_places: list[SavedPlaceProfile] | None = None
+    emergency_details: EmergencyDetailsProfile | None = None
+
+
+class AccountProfileOut(BaseModel):
+    initialized: bool
+    display_name: str | None
+    phone_number: str | None
+    vehicle_number: str | None
+    emergency_contacts: list[EmergencyContactProfile]
+    saved_places: list[SavedPlaceProfile]
+    emergency_details: EmergencyDetailsProfile
+    profile_photo_data: str | None
+
+
+ProfileMigrationCategory = Literal[
+    "profile_photo",
+    "vehicle_details",
+    "emergency_contacts",
+    "saved_places",
+]
+
+
+class AccountProfileMigrationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=8, max_length=80)
+    category: Literal["vehicle_details", "emergency_contacts", "saved_places"]
+    vehicle_number: str | None = Field(default=None, min_length=1, max_length=16)
+    emergency_contacts: list[EmergencyContactProfile] | None = None
+    saved_places: list[SavedPlaceProfile] | None = None
+
+    @model_validator(mode="after")
+    def category_matches_payload(self):
+        fields = {
+            "vehicle_details": self.vehicle_number,
+            "emergency_contacts": self.emergency_contacts,
+            "saved_places": self.saved_places,
+        }
+        if fields[self.category] is None or any(
+            value is not None for key, value in fields.items() if key != self.category
+        ):
+            raise ValueError("Provide data for exactly the selected migration category.")
+        return self
+
+
+class AccountProfileMigrationStatus(BaseModel):
+    completed_categories: list[ProfileMigrationCategory]
+
+
+class AccountProfileMigrationOut(BaseModel):
+    imported: bool
+    profile: AccountProfileOut
 
 
 class SavedRouteCreate(BaseModel):

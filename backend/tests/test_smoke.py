@@ -97,10 +97,12 @@ def test_user_password_signup_and_login():
         created = c.post(f"{P}/users", json=payload)
         assert created.status_code == 201, created.text
         assert "password_hash" not in created.json()
+        assert created.json()["user"]["email"] == payload["email"]
+        assert created.json()["access_token"]
 
         login = c.post(f"{P}/users/login", json={"email": payload["email"], "password": payload["password"]})
         assert login.status_code == 200, login.text
-        assert login.json()["id"] == created.json()["id"]
+        assert login.json()["user"]["id"] == created.json()["user"]["id"]
 
         wrong_password = c.post(f"{P}/users/login", json={"email": payload["email"], "password": "WrongPass9!"})
         assert wrong_password.status_code == 401
@@ -131,6 +133,188 @@ def test_user_password_signup_and_login():
                 "password_confirmation": invalid_password,
             }
             assert c.post(f"{P}/users", json=invalid_payload).status_code == 422
+
+
+def test_account_profile_is_private_and_available_across_sessions():
+    payload = {
+        "email": "profile-sync@example.com",
+        "display_name": "Profile Owner",
+        "password": "SafePath9!",
+        "password_confirmation": "SafePath9!",
+    }
+    with TestClient(app) as c:
+        created = c.post(f"{P}/users", json=payload)
+        assert created.status_code == 201, created.text
+        token = created.json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        assert c.get(f"{P}/users/profile").status_code == 401
+        initial = c.get(f"{P}/users/profile", headers=headers)
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["initialized"] is False
+
+        updated = c.patch(f"{P}/users/profile", headers=headers, json={
+            "display_name": "Profile Owner",
+            "phone_number": "+919876543210",
+            "vehicle_number": "KA03AB1234",
+            "emergency_contacts": [{"id": "contact-1", "name": "Emergency Contact", "phone": "9876543210"}],
+            "saved_places": [{"name": "Home", "lat": 12.97, "lng": 77.59}],
+            "emergency_details": {
+                "name": "Profile Owner",
+                "phone": "+919876543210",
+                "blood_group": "O+",
+                "notes": "Allergy information",
+                "share_info": True,
+            },
+        })
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["vehicle_number"] == "KA03AB1234"
+        assert updated.json()["emergency_contacts"][0]["name"] == "Emergency Contact"
+
+        photo = c.put(
+            f"{P}/users/profile/photo",
+            headers=headers,
+            files={"file": ("profile.png", b"profile-image-bytes", "image/png")},
+        )
+        assert photo.status_code == 200, photo.text
+        assert photo.json()["profile_photo_data"].startswith("data:image/png;base64,")
+
+        login = c.post(f"{P}/users/login", json={"email": payload["email"], "password": payload["password"]})
+        assert login.status_code == 200, login.text
+        second_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        synced = c.get(f"{P}/users/profile", headers=second_headers)
+        assert synced.status_code == 200, synced.text
+        assert synced.json()["saved_places"][0]["name"] == "Home"
+        assert synced.json()["emergency_details"]["blood_group"] == "O+"
+        assert synced.json()["profile_photo_data"] == photo.json()["profile_photo_data"]
+
+        user_id = login.json()["user"]["id"]
+        saved_route = c.post(f"{P}/routes", headers=second_headers, json={
+            "user_id": user_id,
+            "origin_name": "Home",
+            "destination_name": "Work",
+            "distance_km": 10,
+        })
+        assert saved_route.status_code == 201, saved_route.text
+        assert c.get(f"{P}/routes?user_id={user_id}", headers=second_headers).json()[0]["destination_name"] == "Work"
+        assert c.get(f"{P}/routes?user_id={user_id}").status_code == 401
+        assert c.post(f"{P}/routes", headers=second_headers, json={
+            "user_id": "another-account",
+            "origin_name": "Home",
+            "destination_name": "Private",
+        }).status_code == 403
+
+        other_payload = {
+            "email": "other-profile@example.com",
+            "password": "SafePath9!",
+            "password_confirmation": "SafePath9!",
+        }
+        other = c.post(f"{P}/users", json=other_payload)
+        assert other.status_code == 201, other.text
+        other_headers = {"Authorization": f"Bearer {other.json()['access_token']}"}
+        other_profile = c.get(f"{P}/users/profile", headers=other_headers)
+        assert other_profile.status_code == 200
+        assert other_profile.json()["profile_photo_data"] is None
+        assert other_profile.json()["emergency_contacts"] == []
+        assert c.get(f"{P}/users/{user_id}", headers=other_headers).status_code == 403
+        assert c.get(f"{P}/users/by-email?email={payload['email']}", headers=other_headers).status_code == 403
+
+        assert c.delete(f"{P}/users/session", headers=headers).status_code == 204
+        assert c.get(f"{P}/users/profile", headers=headers).status_code == 401
+
+
+def test_profile_migration_requires_authentication_and_is_idempotent():
+    payload = {
+        "email": "profile-migration@example.com",
+        "password": "SafePath9!",
+        "password_confirmation": "SafePath9!",
+    }
+    device_id = "safepath-device-test-1234"
+    with TestClient(app) as c:
+        created = c.post(f"{P}/users", json=payload)
+        assert created.status_code == 201, created.text
+        headers = {"Authorization": f"Bearer {created.json()['access_token']}"}
+
+        assert c.get(f"{P}/users/profile/migrations?device_id={device_id}").status_code == 401
+        assert c.post(f"{P}/users/profile/migrations", json={
+            "device_id": device_id,
+            "category": "vehicle_details",
+            "vehicle_number": "KA03AB1234",
+        }).status_code == 401
+
+        vehicle_payload = {
+            "device_id": device_id,
+            "category": "vehicle_details",
+            "vehicle_number": "KA03AB1234",
+        }
+        vehicle = c.post(f"{P}/users/profile/migrations", headers=headers, json=vehicle_payload)
+        assert vehicle.status_code == 200, vehicle.text
+        assert vehicle.json()["imported"] is True
+        assert vehicle.json()["profile"]["vehicle_number"] == "KA03AB1234"
+        repeated_vehicle = c.post(f"{P}/users/profile/migrations", headers=headers, json=vehicle_payload)
+        assert repeated_vehicle.status_code == 200, repeated_vehicle.text
+        assert repeated_vehicle.json()["imported"] is False
+        changed_vehicle = {**vehicle_payload, "vehicle_number": "KA05CD9999"}
+        assert c.post(f"{P}/users/profile/migrations", headers=headers, json=changed_vehicle).status_code == 409
+
+        c.patch(f"{P}/users/profile", headers=headers, json={
+            "emergency_contacts": [{"id": "server-contact", "name": "Alex", "phone": "9876543210"}],
+            "saved_places": [{"name": "Home", "lat": 12.97, "lng": 77.59}],
+        })
+        contacts_payload = {
+            "device_id": device_id,
+            "category": "emergency_contacts",
+            "emergency_contacts": [
+                {"id": "duplicate-contact", "name": " alex ", "phone": "+91 9876543210"},
+                {"id": "new-contact", "name": "Sam", "phone": "9000000000"},
+            ],
+        }
+        contacts = c.post(f"{P}/users/profile/migrations", headers=headers, json=contacts_payload)
+        assert contacts.status_code == 200, contacts.text
+        assert len(contacts.json()["profile"]["emergency_contacts"]) == 2
+        assert c.post(f"{P}/users/profile/migrations", headers=headers, json=contacts_payload).json()["imported"] is False
+
+        places_payload = {
+            "device_id": device_id,
+            "category": "saved_places",
+            "saved_places": [
+                {"name": " home ", "lat": 12.97, "lng": 77.59},
+                {"name": "Office", "lat": 12.98, "lng": 77.6},
+            ],
+        }
+        places = c.post(f"{P}/users/profile/migrations", headers=headers, json=places_payload)
+        assert places.status_code == 200, places.text
+        assert len(places.json()["profile"]["saved_places"]) == 2
+        assert c.post(f"{P}/users/profile/migrations", headers=headers, json=places_payload).json()["imported"] is False
+
+        photo = c.post(
+            f"{P}/users/profile/migrations/photo",
+            headers=headers,
+            data={"device_id": device_id},
+            files={"file": ("profile.png", b"profile-image-bytes", "image/png")},
+        )
+        assert photo.status_code == 200, photo.text
+        assert photo.json()["profile"]["profile_photo_data"].startswith("data:image/png;base64,")
+        repeated_photo = c.post(
+            f"{P}/users/profile/migrations/photo",
+            headers=headers,
+            data={"device_id": device_id},
+            files={"file": ("profile.png", b"profile-image-bytes", "image/png")},
+        )
+        assert repeated_photo.status_code == 200, repeated_photo.text
+        assert repeated_photo.json()["imported"] is False
+
+        status = c.get(
+            f"{P}/users/profile/migrations?device_id={device_id}",
+            headers=headers,
+        )
+        assert status.status_code == 200, status.text
+        assert set(status.json()["completed_categories"]) == {
+            "vehicle_details",
+            "emergency_contacts",
+            "saved_places",
+            "profile_photo",
+        }
 
 
 def test_report_owner_can_delete_report():

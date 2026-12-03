@@ -27,6 +27,38 @@ def _route(distance_m: float, duration_s: float, points=None):
     }
 
 
+def test_nearby_places_are_limited_to_five_km_and_sorted_nearest_first():
+    places = [
+        {"name": "Far", "distance_m": 5001},
+        {"name": "Second", "distance_m": 1200},
+        {"name": "First", "distance_m": 450},
+        {"name": "Boundary", "distance_m": 5000},
+        {"name": "Invalid", "distance_m": -1},
+    ]
+
+    ranked = route_api.rank_nearby_places(places)
+
+    assert [place["name"] for place in ranked] == ["First", "Second", "Boundary"]
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ({"vegetarian": "only"}, "Veg"),
+        ({"diet:vegetarian": "only"}, "Veg"),
+        ({"diet:vegan": "only"}, "Veg"),
+        ({"cuisine": "indian;vegetarian"}, "Veg"),
+        ({"vegetarian": "no"}, "Non-Veg"),
+        ({"diet:vegetarian": "no"}, "Non-Veg"),
+        ({"diet:vegetarian": "yes"}, None),
+        ({"cuisine": "indian"}, None),
+        ({}, None),
+    ],
+)
+def test_restaurant_diet_type_uses_explicit_exclusive_tags(tags, expected):
+    assert route_api.restaurant_diet_type(tags) == expected
+
+
 @pytest.mark.parametrize(
     ("preference", "first_distance", "first_duration"),
     [

@@ -1,17 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, Navigation, Volume2, VolumeX } from 'lucide-react-native';
 import { ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, ViewStyle } from 'react-native';
+import { useAudioPlayer } from 'expo-audio';
 import * as Location from 'expo-location';
-import * as Speech from 'expo-speech';
 import { WebView } from 'react-native-webview';
+import { C, ELEVATION, FONT, RADIUS, SPACE, TYPE } from './src/constants/theme';
 
 type Pt = { lat: number; lng: number };
 type Hazard = { id: string; incident_type: string; severity: string; lat: number; lng: number; radius_m: number };
 type RouteStep = { instruction: string; distance_m: number; location: Pt; modifier?: string };
 type RawRoute = { points: Pt[]; distance_m: number; duration_s: number; steps: RouteStep[] };
 type DisplayRoute = RawRoute & { safety: number; hit: string[]; label: string; color: string };
+type VehicleType = 'bike' | 'car' | 'ev' | 'bus';
 type PlaceResult = { lat: number; lng: number; name: string };
-export type NearbyPlace = { lat: number; lng: number; name: string; distance_m: number; category: string };
+export type NearbyPlace = {
+  lat: number;
+  lng: number;
+  name: string;
+  distance_m: number;
+  category: string;
+  diet_type?: 'Veg' | 'Non-Veg' | null;
+};
 
 function formatRouteStep(step: any, coordinates: Pt[]): RouteStep[] {
   const modifier = typeof step.maneuver?.modifier === 'string' ? step.maneuver.modifier : undefined;
@@ -56,8 +65,8 @@ function NextDirectionCard({ instruction, distance, modifier }: { instruction: s
     opacity.setValue(0);
     translateY.setValue(-10);
     const animation = Animated.parallel([
-      Animated.timing(opacity, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
-      Animated.timing(translateY, { toValue: 0, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 1, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+      Animated.timing(translateY, { toValue: 0, duration: 180, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
     ]);
     animation.start();
     return () => animation.stop();
@@ -65,11 +74,51 @@ function NextDirectionCard({ instruction, distance, modifier }: { instruction: s
 
   return (
     <Animated.View style={[st.directionCard, { opacity, transform: [{ translateY }] }]}>
-      <DirectionIcon color="#fff" size={23} strokeWidth={2.5} />
+      <DirectionIcon color={C.white} size={22} strokeWidth={1.8} />
       <View style={st.directionTextWrap}>
         <Text style={st.directionInstruction} numberOfLines={1}>{instruction}</Text>
         <Text style={st.directionDistance} numberOfLines={1}>{distance}</Text>
       </View>
+    </Animated.View>
+  );
+}
+
+function AnimatedSpeedIndicator({ speed }: { speed: number | null }) {
+  const opacity = useRef(new Animated.Value(0)).current;
+  const scale = useRef(new Animated.Value(0.94)).current;
+  const translateY = useRef(new Animated.Value(8)).current;
+  const readoutOpacity = useRef(new Animated.Value(1)).current;
+  const previousSpeed = useRef(speed);
+  const speedLabel = speed === null ? '--' : String(speed);
+
+  useEffect(() => {
+    const entrance = Animated.parallel([
+      Animated.timing(opacity, { toValue: 1, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+      Animated.spring(scale, { toValue: 1, speed: 18, bounciness: 0, useNativeDriver: true }),
+      Animated.timing(translateY, { toValue: 0, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]);
+    entrance.start();
+    return () => entrance.stop();
+  }, [opacity, scale, translateY]);
+
+  useEffect(() => {
+    if (previousSpeed.current === speed) return;
+    previousSpeed.current = speed;
+    Animated.sequence([
+      Animated.timing(readoutOpacity, { toValue: 0.55, duration: 80, useNativeDriver: true }),
+      Animated.timing(readoutOpacity, { toValue: 1, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]).start();
+  }, [readoutOpacity, speed]);
+
+  return (
+    <Animated.View
+      style={[st.speedIndicator, { opacity, transform: [{ translateY }, { scale }] }]}
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={speed === null ? 'GPS speed unavailable' : `GPS speed ${speed} kilometers per hour`}
+    >
+      <Animated.Text style={[st.speedValue, { opacity: readoutOpacity }]}>{speedLabel}</Animated.Text>
+      <Text style={st.speedUnit}>km/h</Text>
     </Animated.View>
   );
 }
@@ -120,6 +169,7 @@ type Props = {
   plannedRoutes?: PlannedRoute[];
   plannedWaypoints?: Pt[];
   selectedRouteIndex?: number;
+  vehicleType?: VehicleType;
   nearbyPlaces?: NearbyPlace[];
 };
 
@@ -158,7 +208,7 @@ function analyse(points: Pt[], hazards: Hazard[]) {
 const fmtDur = (s: number) =>
   s >= 3600 ? Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min' : Math.max(1, Math.round(s / 60)) + ' min';
 const fmtDist = (m: number) => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m');
-const ROUTE_COLORS = ['#22c55e', '#3b82f6', '#f59e0b'];
+const ROUTE_COLORS = [C.muted, C.muted, C.muted];
 
 function normalized(value: number, values: number[]) {
   const low = Math.min(...values);
@@ -166,8 +216,14 @@ function normalized(value: number, values: number[]) {
   return high === low ? 0 : (value - low) / (high - low);
 }
 
-function rankAlternatives(raw: RawRoute[], hazards: Hazard[]): DisplayRoute[] {
-  const analysed = raw.map((route) => {
+function rankAlternatives(raw: RawRoute[], hazards: Hazard[], vehicleType: VehicleType): DisplayRoute[] {
+  const uniqueRoutes = raw.filter((route, index) => {
+    const signature = route.points.map(({ lat, lng }) => `${lat},${lng}`).join(';');
+    return raw.findIndex((candidate) => (
+      candidate.points.map(({ lat, lng }) => `${lat},${lng}`).join(';') === signature
+    )) === index;
+  });
+  const analysed = uniqueRoutes.map((route) => {
     const analysis = analyse(route.points, hazards);
     const safety = analysis.total ? Math.round(100 * (1 - analysis.exposed / analysis.total)) : 100;
     return { ...route, safety, hit: analysis.hit };
@@ -176,23 +232,42 @@ function rankAlternatives(raw: RawRoute[], hazards: Hazard[]): DisplayRoute[] {
 
   const distances = analysed.map((route) => route.distance_m);
   const durations = analysed.map((route) => route.duration_s);
+  const weights: Record<VehicleType, { safety: number; duration: number; distance: number }> = {
+    bike: { safety: 0.45, duration: 0.2, distance: 0.35 },
+    car: { safety: 0.4, duration: 0.35, distance: 0.25 },
+    ev: { safety: 0.4, duration: 0.15, distance: 0.45 },
+    bus: { safety: 0.45, duration: 0.4, distance: 0.15 },
+  };
+  const vehicleWeights = weights[vehicleType];
   const suitability = analysed.map((route) => (
-    0.45 * (route.safety / 100)
-    + 0.30 * (1 - normalized(route.duration_s, durations))
-    + 0.25 * (1 - normalized(route.distance_m, distances))
+    vehicleWeights.safety * (1 - route.safety / 100)
+    + vehicleWeights.duration * normalized(route.duration_s, durations)
+    + vehicleWeights.distance * normalized(route.distance_m, distances)
   ));
   const shortest = distances.indexOf(Math.min(...distances));
   const longest = distances.lastIndexOf(Math.max(...distances));
-  const best = suitability.indexOf(Math.max(...suitability));
-  const order: number[] = [];
-  for (const index of [shortest, best, longest, ...suitability.map((_, index) => index).sort((a, b) => suitability[b] - suitability[a])]) {
-    if (!order.includes(index)) order.push(index);
-  }
+  const best = suitability.indexOf(Math.min(...suitability));
+  const roleOptions = [
+    { index: shortest, label: 'Shortest' },
+    { index: best, label: 'Best' },
+    { index: longest, label: 'Longest' },
+  ];
+  const representedRoutes = new Set<number>();
+  const distinctRoleOptions = roleOptions.filter((option) => {
+    if (representedRoutes.has(option.index)) return false;
+    representedRoutes.add(option.index);
+    return true;
+  });
+  const alternativeOptions = suitability
+    .map((score, index) => ({ index, score }))
+    .filter(({ index }) => !representedRoutes.has(index))
+    .sort((a, b) => a.score - b.score)
+    .map(({ index }, alternativeIndex) => ({ index, label: `Alternative ${alternativeIndex + 1}` }));
 
-  return order.slice(0, 3).map((index, displayIndex) => ({
+  return [...distinctRoleOptions, ...alternativeOptions].map(({ index, label }, displayIndex) => ({
     ...analysed[index],
-    label: ['Shortest', 'Best', 'Longest'][displayIndex] ?? `Alternative ${displayIndex + 1}`,
-    color: ROUTE_COLORS[displayIndex] ?? '#94a3b8',
+    label,
+    color: ROUTE_COLORS[displayIndex] ?? C.muted,
   }));
 }
 
@@ -311,27 +386,28 @@ async function searchPlaces(apiUrl: string, query: string): Promise<PlaceResult[
 
 /* ---------- the map page (Leaflet + OpenStreetMap data) ---------- */
 function buildHtml(dark: boolean) {
-  const tile = dark
-    ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-    : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
+  const tile = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
   return `<!DOCTYPE html><html><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <style>
-html,body,#map{height:100%;margin:0;background:#0b1220}
-.leaflet-container{font-family:-apple-system,Roboto,sans-serif}
+html,body,#map{height:100%;margin:0;background:${C.bg}}
+.leaflet-container{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 .leaflet-bottom.leaflet-left{bottom:112px;left:10px}
-.me{width:18px;height:18px;border-radius:50%;background:#3b82f6;border:3px solid #fff;box-shadow:0 0 0 6px rgba(59,130,246,.3)}
-.pin{width:22px;height:22px;border-radius:50% 50% 50% 0;background:#ef4444;border:2px solid #fff;transform:rotate(-45deg)}
-.waypoint{width:26px;height:26px;border-radius:13px;background:#16a34a;border:2px solid #fff;color:#fff;font-weight:700;font-size:12px;line-height:22px;text-align:center;box-shadow:0 1px 5px #000}
-.nearby{width:24px;height:24px;border-radius:50%;background:#f59e0b;border:2px solid #fff;color:#111827;font-weight:700;font-size:14px;line-height:20px;text-align:center;box-shadow:0 1px 5px #000}
+.leaflet-control-zoom a{background:${C.bg2};color:${C.white};border-color:${C.border}}
+.leaflet-control-zoom a:hover{background:${C.panel2};color:${C.white}}
+.leaflet-control-attribution{background:${C.bg2};color:${C.muted}}
+.leaflet-control-attribution a{color:${C.blue}}
+.me{width:18px;height:18px;border-radius:50%;background:${C.blue};border:3px solid ${C.white}}
+.pin{width:22px;height:22px;border-radius:50% 50% 50% 0;background:${C.red};border:2px solid ${C.white};transform:rotate(-45deg)}
+.waypoint{width:26px;height:26px;border-radius:8px;background:${C.green};border:2px solid ${C.white};color:${C.bg};font-weight:600;font-size:12px;line-height:22px;text-align:center}
+.nearby{width:24px;height:24px;border-radius:50%;background:${C.orange};border:2px solid ${C.white};color:${C.bg};font-weight:600;font-size:14px;line-height:20px;text-align:center}
 </style></head><body><div id="map"></div><script>
 var map=L.map('map',{zoomControl:false,zoomAnimation:true}).setView([12.9716,77.5946],13);
-L.control.zoom({position:'bottomleft'}).addTo(map);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,subdomains:'abcd',attribution:'&copy; OpenStreetMap &copy; CARTO'}).addTo(map);
+L.tileLayer('${tile}',{maxZoom:19,subdomains:'abc',attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'}).addTo(map);
 var layer=L.layerGroup().addTo(map),userMk=null,startMk=null,centered=false,lastFocus=0,lastKey='';
-var COLORS={low:'#facc15',medium:'#fb923c',high:'#ef4444',critical:'#b91c1c'};
+var COLORS={low:'${C.yellow}',medium:'${C.orange}',high:'${C.red}',critical:'${C.red}'};
 function post(o){var s=JSON.stringify(o);
   if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(s);}
   else if(window.parent!==window){window.parent.postMessage(s,'*');}}
@@ -339,18 +415,18 @@ map.on('click',function(e){post({type:'tap',lat:e.latlng.lat,lng:e.latlng.lng});
 window.__update=function(s){
   layer.clearLayers();
   (s.hazards||[]).forEach(function(h){
-    var c=COLORS[h.severity]||'#ef4444';
+    var c=COLORS[h.severity]||'${C.red}';
     L.circle([h.lat,h.lng],{radius:h.radius_m,color:c,weight:2,fillColor:c,fillOpacity:.2})
       .bindPopup('<b>'+h.incident_type+'</b><br>Severity: '+h.severity).addTo(layer);
-    L.circleMarker([h.lat,h.lng],{radius:6,color:'#fff',weight:2,fillColor:c,fillOpacity:1}).addTo(layer);
+    L.circleMarker([h.lat,h.lng],{radius:6,color:'${C.white}',weight:2,fillColor:c,fillOpacity:1}).addTo(layer);
   });
   var routes=s.routes||[],bounds=null;
   routes.forEach(function(r,i){
     if(i===s.sel)return;
-    L.polyline(r.points,{color:r.color||'#94a3b8',weight:5,opacity:.65}).addTo(layer);
+    L.polyline(r.points,{color:r.color||'${C.muted}',weight:5,opacity:.65}).addTo(layer);
   });
   if(routes[s.sel]){
-    var pl=L.polyline(routes[s.sel].points,{color:routes[s.sel].color||'#3b82f6',weight:7,opacity:1}).addTo(layer);
+    var pl=    L.polyline(routes[s.sel].points,{color:'${C.blue}',weight:6,opacity:1}).addTo(layer);
     bounds=pl.getBounds();
   }
   if(s.dest&&!(s.waypoints||[]).length){
@@ -404,6 +480,7 @@ export default function LiveMap({
   plannedRoutes,
   plannedWaypoints = [],
   selectedRouteIndex = 0,
+  vehicleType = 'car',
   nearbyPlaces = [],
 }: Props) {
   const html = useMemo(() => buildHtml(dark), [dark]);
@@ -415,14 +492,16 @@ export default function LiveMap({
   const [hazards, setHazards] = useState<Hazard[]>([]);
   const [user, setUser] = useState<Pt | null>(null);
   const [navigationPosition, setNavigationPosition] = useState<Pt | null>(null);
-  const [voiceAlertsEnabled, setVoiceAlertsEnabled] = useState(false);
+  const [gpsSpeedKmh, setGpsSpeedKmh] = useState<number | null>(null);
+  const [soundAlertsEnabled, setSoundAlertsEnabled] = useState(false);
+  const alertPlayer = useAudioPlayer(require('./assets/sounds/navigation-alert.wav'));
   const hazardsRef = useRef(hazards);
   const destinationRef = useRef(destination);
-  const voiceAlertsEnabledRef = useRef(voiceAlertsEnabled);
+  const soundAlertsEnabledRef = useRef(soundAlertsEnabled);
   const announcedHazardsRef = useRef(new Set<string>());
   const announcedDestinationRef = useRef<string | null>(null);
   hazardsRef.current = hazards;
-  voiceAlertsEnabledRef.current = voiceAlertsEnabled;
+  soundAlertsEnabledRef.current = soundAlertsEnabled;
   const [startMode, setStartMode] = useState<'current' | 'custom'>('current');
   const [startSelected, setStartSelected] = useState(false);
   const [startPlace, setStartPlace] = useState<PlaceResult | null>(null);
@@ -439,6 +518,19 @@ export default function LiveMap({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [routePanelDismissed, setRoutePanelDismissed] = useState(false);
+
+  const playAlertTone = useCallback(() => {
+    void alertPlayer.seekTo(0).then(() => alertPlayer.play()).catch((error: unknown) => {
+      Alert.alert(
+        'Navigation sound unavailable',
+        error instanceof Error ? error.message : 'Could not play the navigation alert tone.',
+      );
+    });
+  }, [alertPlayer]);
+
+  useEffect(() => {
+    alertPlayer.volume = 0.25;
+  }, [alertPlayer]);
 
   const origin = !startSelected
     ? null
@@ -497,16 +589,12 @@ export default function LiveMap({
   }, [loadHazards]);
 
   useEffect(() => {
-    if (!voiceAlertsEnabled) {
-      void Speech.stop();
-      return;
-    }
+    if (!soundAlertsEnabled) return;
 
     let active = true;
     let subscription: Location.LocationSubscription | null = null;
-    const announce = (message: string) => {
-      if (!voiceAlertsEnabledRef.current) return;
-      void Speech.speak(message, { language: 'en-IN', rate: 0.95 });
+    const signalAlert = () => {
+      if (soundAlertsEnabledRef.current) playAlertTone();
     };
 
     async function startVoiceAlerts() {
@@ -517,11 +605,10 @@ export default function LiveMap({
         }
         if (!active) return;
         if (permission.status !== 'granted') {
-          setVoiceAlertsEnabled(false);
-          Alert.alert('Location permission required', 'Allow location access to enable spoken navigation alerts.');
+          setSoundAlertsEnabled(false);
+          Alert.alert('Location permission required', 'Allow location access to enable navigation sound alerts.');
           return;
         }
-        announce(destinationRef.current ? 'Voice alerts enabled.' : 'Voice alerts enabled. Select a destination to begin.');
         subscription = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.Balanced,
@@ -529,7 +616,7 @@ export default function LiveMap({
             distanceInterval: 25,
           },
           ({ coords }) => {
-            if (!active || !voiceAlertsEnabledRef.current) return;
+            if (!active || !soundAlertsEnabledRef.current) return;
             const position = { lat: coords.latitude, lng: coords.longitude };
             setUser(position);
 
@@ -538,7 +625,7 @@ export default function LiveMap({
               const destinationKey = `${currentDestination.lat.toFixed(5)},${currentDestination.lng.toFixed(5)}`;
               if (announcedDestinationRef.current !== destinationKey) {
                 announcedDestinationRef.current = destinationKey;
-                announce('You are approaching your destination.');
+                signalAlert();
               }
             }
 
@@ -548,16 +635,16 @@ export default function LiveMap({
             ));
             if (nearbyHazard) {
               announcedHazardsRef.current.add(nearbyHazard.id);
-              announce(`Caution. ${nearbyHazard.severity} ${nearbyHazard.incident_type} reported nearby.`);
+              signalAlert();
             }
           },
         );
         if (!active) subscription.remove();
       } catch (error) {
         if (!active) return;
-        setVoiceAlertsEnabled(false);
+        setSoundAlertsEnabled(false);
         Alert.alert(
-          'Voice alerts unavailable',
+          'Navigation sound alerts unavailable',
           error instanceof Error ? error.message : 'Could not start location updates for navigation alerts.',
         );
       }
@@ -567,9 +654,8 @@ export default function LiveMap({
     return () => {
       active = false;
       subscription?.remove();
-      void Speech.stop();
     };
-  }, [voiceAlertsEnabled]);
+  }, [playAlertTone, soundAlertsEnabled]);
 
   /* fetch road routes when the destination changes */
   useEffect(() => {
@@ -629,7 +715,7 @@ export default function LiveMap({
 
   /* score every route against the active hazards; safest first */
   const routes = useMemo(() => {
-    if (plannedRoutes === undefined) return rankAlternatives(raw, hazards);
+    if (plannedRoutes === undefined) return rankAlternatives(raw, hazards, vehicleType);
     return raw.map((route, index) => {
       const analysis = analyse(route.points, hazards);
       return {
@@ -637,14 +723,60 @@ export default function LiveMap({
         safety: analysis.total ? Math.round(100 * (1 - analysis.exposed / analysis.total)) : 100,
         hit: analysis.hit,
         label: index === 0 ? 'Best' : `Alternative ${index}`,
-        color: ROUTE_COLORS[index] ?? '#94a3b8',
+        color: ROUTE_COLORS[index] ?? C.muted,
       };
     });
-  }, [raw, hazards, plannedRoutes]);
+  }, [raw, hazards, plannedRoutes, vehicleType]);
   const displayedRoutes = useMemo(() => routes, [routes]);
   const cur = Math.min(plannedRoutes === undefined ? sel : selectedRouteIndex, Math.max(0, displayedRoutes.length - 1));
   const chosen = displayedRoutes[cur];
   const chosenSteps = chosen?.steps;
+  const isActiveNavigation = showSearch && Boolean(dest && chosen);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || !isActiveNavigation) {
+      setGpsSpeedKmh(null);
+      return;
+    }
+
+    let active = true;
+    let subscription: Location.LocationSubscription | null = null;
+    void Location.getForegroundPermissionsAsync()
+      .then(async (permission) => {
+        if (permission.status !== 'granted') return;
+        const watcher = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.BestForNavigation,
+            timeInterval: 1000,
+            distanceInterval: 1,
+          },
+          ({ coords }) => {
+            if (!active) return;
+            const speedMps = coords.speed;
+            setGpsSpeedKmh(
+              typeof speedMps === 'number' && Number.isFinite(speedMps) && speedMps >= 0
+                ? Math.round(speedMps * 3.6)
+                : null,
+            );
+          },
+        );
+        if (active) subscription = watcher;
+        else watcher.remove();
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'GPS speed unavailable',
+            error instanceof Error ? error.message : 'Could not read speed from the phone GPS.',
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+      subscription?.remove();
+    };
+  }, [dest?.lat, dest?.lng, isActiveNavigation]);
 
   useEffect(() => {
     if (!dest || !chosenSteps?.length || Platform.OS === 'web') {
@@ -923,6 +1055,9 @@ export default function LiveMap({
           style={st.web}
         />
       )}
+      {isActiveNavigation ? (
+        <AnimatedSpeedIndicator speed={gpsSpeedKmh} />
+      ) : null}
 
       {showSearch && (!startSelected || !dest) && (
         <View style={st.searchPanel}>
@@ -931,13 +1066,13 @@ export default function LiveMap({
               style={[st.startChoice, startMode === 'current' && st.startChoiceActive]}
               onPress={useCurrentLocation}
             >
-              <Text style={st.startChoiceText}>Use current location</Text>
+              <Text style={[st.startChoiceText, startMode === 'current' && st.activeButtonText]}>Use current location</Text>
             </Pressable>
             <Pressable
               style={[st.startChoice, startMode === 'custom' && st.startChoiceActive]}
               onPress={chooseStartingPoint}
             >
-              <Text style={st.startChoiceText}>Choose starting point</Text>
+              <Text style={[st.startChoiceText, startMode === 'custom' && st.activeButtonText]}>Choose starting point</Text>
             </Pressable>
           </View>
           {!startSelected && startMode === 'custom' ? (
@@ -947,7 +1082,7 @@ export default function LiveMap({
                 onChangeText={setStartQuery}
                 onSubmitEditing={searchStart}
                 placeholder="Enter starting location"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={C.muted}
                 style={st.input}
                 returnKeyType="search"
                 editable={!startSearching}
@@ -964,7 +1099,7 @@ export default function LiveMap({
                 onChangeText={setQuery}
                 onSubmitEditing={search}
                 placeholder="Enter destination"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={C.muted}
                 style={st.input}
                 returnKeyType="search"
                 editable={!searching}
@@ -993,27 +1128,25 @@ export default function LiveMap({
           <Text style={st.roundTxt}>Sync</Text>
         </Pressable>
         <Pressable
-          style={[st.roundBtn, voiceAlertsEnabled && st.voiceAlertsEnabled]}
+          style={[st.roundBtn, soundAlertsEnabled && st.voiceAlertsEnabled]}
           onPress={() => {
-            setVoiceAlertsEnabled((enabled) => {
-              const nextEnabled = !enabled;
-              if (!nextEnabled) void Speech.stop();
-              return nextEnabled;
-            });
+            const nextEnabled = !soundAlertsEnabled;
+            setSoundAlertsEnabled(nextEnabled);
+            if (nextEnabled) playAlertTone();
           }}
           accessibilityRole="button"
-          accessibilityLabel={voiceAlertsEnabled ? 'Mute voice navigation alerts' : 'Unmute voice navigation alerts'}
-          accessibilityState={{ checked: voiceAlertsEnabled }}
+          accessibilityLabel={soundAlertsEnabled ? 'Mute navigation sound alerts' : 'Unmute navigation sound alerts'}
+          accessibilityState={{ checked: soundAlertsEnabled }}
         >
-          {voiceAlertsEnabled
-            ? <Volume2 color="#fff" size={19} />
-            : <VolumeX color="#fff" size={19} />}
+          {soundAlertsEnabled
+            ? <Volume2 color={C.white} size={19} strokeWidth={1.8} />
+            : <VolumeX color={C.white} size={19} strokeWidth={1.8} />}
         </Pressable>
       </View>
 
       {(busy || searching || startSearching) && (
         <View style={st.busy}>
-          <ActivityIndicator color="#fff" />
+          <ActivityIndicator color={C.blue} />
         </View>
       )}
 
@@ -1030,15 +1163,19 @@ export default function LiveMap({
                   <Text style={st.clear}>Clear</Text>
                 </Pressable>
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 6 }}>
+              <View style={st.routeChoices}>
                 {displayedRoutes.map((r, i) => (
                   <Pressable
-                    key={i}
+                    key={`${r.label}-${i}`}
                     onPress={() => {
                       setSel(i);
                       setRoutePanelDismissed(true);
                     }}
-                    style={[st.chip, i === cur && st.chipOn]}
+                    style={[
+                      st.chip,
+                      displayedRoutes.length > 1 && st.chipMultiple,
+                      i === cur && st.chipOn,
+                    ]}
                   >
                     <Text style={[st.chipTxt, i === cur && st.chipTxtOn]}>
                       {r.label + ': ' + fmtDur(r.duration_s)}
@@ -1048,8 +1185,8 @@ export default function LiveMap({
                     </Text>
                   </Pressable>
                 ))}
-              </ScrollView>
-              <Text style={st.note}>{note}</Text>
+              </View>
+              <Text style={st.note}>{note} Best ranking: {vehicleType.toUpperCase()} · standard road profile.</Text>
             </>
           ) : null}
         </View>
@@ -1058,8 +1195,8 @@ export default function LiveMap({
   );
 }
 
-const st = StyleSheet.create({
-  box: { minHeight: 300, overflow: 'hidden', borderRadius: 16, backgroundColor: '#0b1220' },
+const createMapStyles = () => StyleSheet.create({
+  box: { minHeight: 300, overflow: 'hidden', borderRadius: RADIUS.md, backgroundColor: C.bg },
   web: { ...StyleSheet.absoluteFill, backgroundColor: 'transparent' },
   searchPanel: {
     position: 'absolute',
@@ -1067,8 +1204,8 @@ const st = StyleSheet.create({
     left: 10,
     right: 10,
     zIndex: 10,
-    elevation: 10,
-    gap: 6,
+    elevation: ELEVATION.low,
+    gap: SPACE.sm,
   },
   directionCard: {
     position: 'absolute',
@@ -1078,65 +1215,92 @@ const st = StyleSheet.create({
     minHeight: 58,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    backgroundColor: 'rgba(15,23,42,0.96)',
-    borderRadius: 14,
+    gap: SPACE.md,
+    paddingHorizontal: SPACE.md,
+    paddingVertical: SPACE.sm,
+    backgroundColor: C.bg2,
+    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: '#475569',
+    borderColor: C.border,
     zIndex: 9,
-    elevation: 9,
+    elevation: ELEVATION.low,
   },
   directionTextWrap: { flex: 1, minWidth: 0 },
-  directionInstruction: { color: '#fff', fontSize: 14, fontWeight: '700' },
-  directionDistance: { color: '#cbd5e1', fontSize: 11, marginTop: 2 },
-  startChoiceRow: { flexDirection: 'row', gap: 6 },
+  directionInstruction: { color: C.white, fontSize: TYPE.body, fontWeight: '600', fontFamily: FONT },
+  directionDistance: { color: C.muted, fontSize: TYPE.caption, fontFamily: FONT, marginTop: 2 },
+  startChoiceRow: { flexDirection: 'row', gap: SPACE.sm },
   startChoice: {
     flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.92)',
-    borderRadius: 10,
+    minHeight: 44,
+    backgroundColor: C.bg2,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: C.border,
     paddingVertical: 8,
-    paddingHorizontal: 8,
+    paddingHorizontal: SPACE.sm,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  startChoiceActive: { backgroundColor: '#1d4ed8', borderColor: '#60a5fa' },
-  startChoiceText: { color: '#fff', fontSize: 11, fontWeight: '700', textAlign: 'center' },
+  startChoiceActive: { backgroundColor: C.blue, borderColor: C.blue },
+  startChoiceText: { color: C.white, fontSize: TYPE.caption, fontWeight: '600', fontFamily: FONT, textAlign: 'center' },
+  activeButtonText: { color: C.bg },
   searchRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: SPACE.sm,
   },
   input: {
-    flex: 1, backgroundColor: 'rgba(15,23,42,0.92)', color: '#fff', borderRadius: 12,
-    paddingHorizontal: 14, paddingVertical: 10, fontSize: 14,
+    flex: 1, minHeight: 44, backgroundColor: C.bg2, color: C.white, borderRadius: RADIUS.sm,
+    borderWidth: 1, borderColor: C.border, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm, fontSize: TYPE.bodySmall, fontFamily: FONT,
   },
-  goBtn: { backgroundColor: '#3b82f6', borderRadius: 12, paddingHorizontal: 16, justifyContent: 'center' },
-  goTxt: { color: '#fff', fontWeight: '700' },
-  side: { position: 'absolute', right: 10, gap: 8 },
+  goBtn: { minWidth: 64, backgroundColor: C.blue, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.md, justifyContent: 'center', alignItems: 'center' },
+  goTxt: { color: C.bg, fontWeight: '600', fontFamily: FONT },
+  side: { position: 'absolute', right: 10, gap: SPACE.sm },
+  speedIndicator: {
+    position: 'absolute',
+    left: 10,
+    bottom: 112,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.bg2,
+    borderWidth: 1,
+    borderColor: C.border,
+    zIndex: 8,
+    elevation: ELEVATION.low,
+  },
+  speedValue: { color: C.white, fontSize: 20, fontWeight: '700', fontFamily: FONT, lineHeight: 24 },
+  speedUnit: { color: C.muted, fontSize: 10, fontWeight: '600', fontFamily: FONT },
   sideTop: { top: 64 },
   roundBtn: {
-    width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(15,23,42,0.92)',
+    width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg2, borderWidth: 1, borderColor: C.border,
     alignItems: 'center', justifyContent: 'center',
   },
-  voiceAlertsEnabled: { backgroundColor: '#1d4ed8', borderWidth: 1, borderColor: '#60a5fa' },
-  roundTxt: { color: '#fff', fontSize: 12, fontWeight: '700' },
-  busy: { position: 'absolute', top: 64, left: 10, backgroundColor: 'rgba(15,23,42,0.92)', borderRadius: 12, padding: 8 },
+  voiceAlertsEnabled: { backgroundColor: C.blue, borderColor: C.blue },
+  roundTxt: { color: C.white, fontSize: TYPE.caption, fontWeight: '600', fontFamily: FONT },
+  busy: { position: 'absolute', top: 64, left: 10, backgroundColor: C.bg2, borderWidth: 1, borderColor: C.border, borderRadius: RADIUS.sm, padding: SPACE.sm },
   panel: {
-    position: 'absolute', left: 10, right: 10, bottom: 10, backgroundColor: 'rgba(15,23,42,0.95)',
-    borderRadius: 16, padding: 12,
+    position: 'absolute', left: 10, right: 10, bottom: 10, backgroundColor: C.bg2,
+    borderWidth: 1, borderColor: C.border, borderRadius: RADIUS.md, padding: SPACE.md,
   },
   panelHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  title: { color: '#fff', fontWeight: '700', fontSize: 15, flex: 1, marginRight: 8 },
-  clear: { color: '#f87171', fontWeight: '700' },
+  title: { color: C.white, fontWeight: '600', fontSize: TYPE.body, fontFamily: FONT, flex: 1, marginRight: SPACE.sm },
+  clear: { color: C.red, fontWeight: '600', fontFamily: FONT, minHeight: 44, textAlignVertical: 'center' },
   chip: {
-    borderRadius: 12, borderWidth: 1, borderColor: '#334155', paddingHorizontal: 12, paddingVertical: 8, marginRight: 8,
+    minHeight: 44, justifyContent: 'center', borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, paddingHorizontal: SPACE.md, paddingVertical: SPACE.sm,
   },
-  chipOn: { backgroundColor: '#3b82f6', borderColor: '#3b82f6' },
-  chipTxt: { color: '#e2e8f0', fontWeight: '700', fontSize: 13 },
-  chipSub: { color: '#94a3b8', fontSize: 11, marginTop: 2 },
-  chipTxtOn: { color: '#fff' },
-  note: { color: '#cbd5e1', fontSize: 12 },
-  err: { color: '#fca5a5', fontSize: 12, marginBottom: 4 },
+  chipMultiple: { flexBasis: '48%', flexGrow: 1, minWidth: 0 },
+  routeChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACE.sm, marginVertical: 6 },
+  chipOn: { backgroundColor: C.blue, borderColor: C.blue },
+  chipTxt: { color: C.white, fontWeight: '500', fontSize: TYPE.bodySmall, fontFamily: FONT },
+  chipSub: { color: C.muted, fontSize: TYPE.caption, fontFamily: FONT, marginTop: 2 },
+  chipTxtOn: { color: C.bg },
+  note: { color: C.muted, fontSize: TYPE.bodySmall, fontFamily: FONT },
+  err: { color: C.red, fontSize: TYPE.bodySmall, fontFamily: FONT, marginBottom: SPACE.xs },
 });
+let st = createMapStyles();
+
+export function refreshLiveMapStyles() {
+  st = createMapStyles();
+}

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, utcnow
@@ -96,6 +96,37 @@ class PasswordResetToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AccountProfile(Base):
+    __tablename__ = "account_profiles"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    vehicle_number: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    profile_photo_data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    emergency_contacts: Mapped[list] = mapped_column(JSON, default=list)
+    saved_places: Mapped[list] = mapped_column(JSON, default=list)
+    emergency_details: Mapped[dict] = mapped_column(JSON, default=dict)
+    initialized: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class ProfileMigration(Base):
+    __tablename__ = "profile_migrations"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    category: Mapped[str] = mapped_column(String(32), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class SavedRoute(Base):

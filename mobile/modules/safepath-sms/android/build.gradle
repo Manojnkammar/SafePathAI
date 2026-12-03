@@ -1,3 +1,4 @@
+
 apply plugin: 'com.android.library'
 apply plugin: 'kotlin-android'
 
@@ -6,6 +7,11 @@ version = '1.0.0'
 
 android {
   namespace "expo.modules.safepathsms"
+  compileSdk 37
+
+  defaultConfig {
+    minSdk 24
+  }
 }
 
 dependencies {

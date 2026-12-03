@@ -1,12 +1,64 @@
-import LiveMap, { NearbyPlace, PlannedRoute, RouteSummary } from './LiveMap';
+import LiveMap, { NearbyPlace, PlannedRoute, refreshLiveMapStyles, RouteSummary } from './LiveMap';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Battery from 'expo-battery';
 import Constants from 'expo-constants';
 import { File } from 'expo-file-system';
-import { ArrowLeft, Bell, ClipboardList, Crosshair, House, Share2, Trash2, UserRound, X } from 'lucide-react-native';
+import {
+  Ambulance,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Bell,
+  Bike,
+  Bookmark,
+  Bus,
+  Car,
+  Check,
+  ChevronRight,
+  ClipboardList,
+  Clock3,
+  ChevronDown,
+  Construction,
+  Cross,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Flag,
+  Fuel,
+  Hospital,
+  House,
+  Info,
+  Landmark,
+  Leaf,
+  LockKeyhole,
+  LogOut,
+  Mail,
+  Map,
+  MapPin,
+  Navigation,
+  Phone,
+  Plug,
+  Plus,
+  Radio,
+  Search,
+  Settings,
+  Share2,
+  Shield,
+  ShieldCheck,
+  Signal,
+  Siren,
+  Star,
+  Trash2,
+  TriangleAlert,
+  Utensils,
+  UserRound,
+  Wifi,
+  X,
+} from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import { applyColorScheme, C, ELEVATION, FONT, RADIUS, SPACE, TYPE, type ThemeMode } from './src/constants/theme';
 import type { Screen } from './src/navigation/routes';
 import {
   addNearbyBluetoothListener,
@@ -22,6 +74,7 @@ import {
   Animated,
   Easing,
   Image,
+  ImageBackground,
   Linking,
   Modal,
   PanResponder,
@@ -37,33 +90,97 @@ import {
   Switch,
   Text,
   TextInput,
+  useColorScheme,
   View,
 } from 'react-native';
 import { SafePathSms } from './modules/safepath-sms';
 
 /* ───────────────────────── Theme ───────────────────────── */
-const C = {
-  bg: '#0D1028',
-  bg2: '#11142E',
-  panel: '#191D38',
-  panel2: '#222640',
-  blue: '#4B54DD',
-  blueLight: '#8790FF',
-  purple: '#7435C7',
-  red: '#EB3C43',
-  redDark: '#3A1A26',
-  orange: '#F6A85A',
-  green: '#48D6A0',
-  yellow: '#F2B249',
-  white: '#F7F7FC',
-  muted: '#A7ABC0',
-  border: '#303552',
+type UiIcon = React.ComponentType<{ color?: string; size?: number; strokeWidth?: number }>;
+const UI_ICONS: Record<string, UiIcon> = {
+  '🛡️': ShieldCheck,
+  '🔒': LockKeyhole,
+  '✉': Mail,
+  '☺': UserRound,
+  '📞': Phone,
+  '🔔': Bell,
+  '🚘': Car,
+  '🚗': Car,
+  '🏍️': Bike,
+  '🚌': Bus,
+  '🔌': Plug,
+  '🆘': Siren,
+  '🧭': Navigation,
+  '🗒️': ClipboardList,
+  '⚙️': Settings,
+  '📶': Signal,
+  '🛜': Wifi,
+  '📍': MapPin,
+  '👤': UserRound,
+  '🏥': Hospital,
+  '👮': Shield,
+  '🚑': Ambulance,
+  '⛽': Fuel,
+  '🏨': Landmark,
+  '🍴': Utensils,
+  '🍽️': Utensils,
+  '➕': Cross,
+  '🏧': Landmark,
+  '🗺️': Map,
+  '🌐': Map,
+  '⏱️': Clock3,
+  '🕘': Clock3,
+  '🚪': LogOut,
+  '🔖': Bookmark,
+  '⚠️': TriangleAlert,
+  '🚨': Siren,
+  '🌊': TriangleAlert,
+  '🔥': Siren,
+  '🚧': Construction,
+  'ℹ️': Info,
+  '🌿': Leaf,
+  '🔺': TriangleAlert,
+  'ᛒ': Radio,
+  '＋': Cross,
+  '⌕': Search,
 };
+
+function LineGlyph({ name, size = 18, color = C.muted }: { name: string; size?: number; color?: string }) {
+  const Icon = UI_ICONS[name] ?? Info;
+  return <Icon color={color} size={size} strokeWidth={1.8} />;
+}
 
 /* ───────────────────────── Types ───────────────────────── */
 type User = { id: string; email: string; display_name?: string | null; phone_number?: string | null };
+type AuthSession = { access_token: string; token_type: 'bearer'; user: User };
 type EmergencyContact = { id: string; name: string; phone: string };
 type SavedPlace = { name: string; lat: number; lng: number };
+type EmergencyDetails = { name: string; phone: string; blood_group: string; notes: string; share_info: boolean };
+type AccountProfile = {
+  initialized: boolean;
+  display_name: string | null;
+  phone_number: string | null;
+  vehicle_number: string | null;
+  emergency_contacts: EmergencyContact[];
+  saved_places: SavedPlace[];
+  emergency_details: EmergencyDetails;
+  profile_photo_data: string | null;
+};
+type AccountProfilePatch = Partial<Pick<
+  AccountProfile,
+  'display_name' | 'phone_number' | 'vehicle_number' | 'emergency_contacts' | 'saved_places' | 'emergency_details'
+>>;
+type ProfileMigrationCategory = 'profile_photo' | 'emergency_contacts' | 'vehicle_details' | 'saved_places';
+type ProfileMigrationResponse = { imported: boolean; profile: AccountProfile };
+type ProfileMigrationStatus = { completed_categories: ProfileMigrationCategory[] };
+type DeviceProfileMigration = {
+  deviceId: string;
+  categories: ProfileMigrationCategory[];
+  vehicleNumber?: string;
+  emergencyContacts?: EmergencyContact[];
+  savedPlaces?: SavedPlace[];
+  profilePhotoUri?: string;
+};
 type SavedBlePeer = NearbyBlePeer & { connected: boolean };
 type ApiOptions = { method?: string; body?: unknown };
 type CommunityReport = {
@@ -141,12 +258,50 @@ let nextTripStopId = 0;
 const expoHost = Constants.expoConfig?.hostUri?.split(':')[0];
 const developmentHost = expoHost && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(expoHost)
   ? expoHost
-  : Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
+  : Platform.OS === 'android' ? '10.177.217.33' : 'localhost';
 const API_URL = process.env.EXPO_PUBLIC_API_URL ?? `http://${developmentHost}:8000/api/v1`;
 const SAVED_BLE_PEERS_KEY = 'safepath-nearby-bluetooth-peers';
 const SAVED_PLACES_KEY = 'safepath-saved-places';
 const PROFILE_PHOTO_KEY = 'safepath-profile-photo';
+const PROFILE_PHOTO_PENDING_USER_KEY = 'safepath-profile-photo-pending-user';
+const VEHICLE_NUMBER_KEY = 'safepath-vehicle-number';
+const EMERGENCY_CONTACTS_KEY = 'safepath-emergency-contacts';
+const PROFILE_MIGRATION_DEVICE_ID_KEY = 'safepath-profile-migration-device-id';
+const AUTH_SESSION_KEY = 'safepath-auth-session';
 const MAX_SAVED_BLE_PEERS = 5;
+let apiAccessToken: string | null = null;
+let profileMigrationDeviceIdPromise: Promise<string> | null = null;
+
+function getProfileMigrationDeviceId(): Promise<string> {
+  if (!profileMigrationDeviceIdPromise) {
+    profileMigrationDeviceIdPromise = AsyncStorage.getItem(PROFILE_MIGRATION_DEVICE_ID_KEY)
+      .then(async (storedId) => {
+        if (storedId) return storedId;
+        const newId = `safepath-device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+        await AsyncStorage.setItem(PROFILE_MIGRATION_DEVICE_ID_KEY, newId);
+        return newId;
+      })
+      .catch((error: unknown) => {
+        profileMigrationDeviceIdPromise = null;
+        throw error;
+      });
+  }
+
+  return profileMigrationDeviceIdPromise;
+}
+
+function isAuthSession(value: unknown): value is AuthSession {
+  if (!value || typeof value !== 'object' || !('access_token' in value) || !('user' in value)) return false;
+  const session = value as { access_token?: unknown; user?: unknown };
+  if (typeof session.access_token !== 'string' || !session.user || typeof session.user !== 'object') return false;
+  const user = session.user as { id?: unknown; email?: unknown };
+  return typeof user.id === 'string' && typeof user.email === 'string';
+}
+
+async function persistAuthSession(session: AuthSession): Promise<void> {
+  await AsyncStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+  apiAccessToken = session.access_token;
+}
 
 function isSavedBlePeer(value: unknown): value is SavedBlePeer {
   if (!value || typeof value !== 'object') return false;
@@ -164,7 +319,10 @@ async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: options.method ?? 'GET',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiAccessToken ? { Authorization: `Bearer ${apiAccessToken}` } : {}),
+      },
       body: options.body ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
@@ -202,7 +360,42 @@ async function api<T>(path: string, options: ApiOptions = {}): Promise<T> {
     }
     throw new Error(detail || `Request failed (${response.status})`);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+function uploadAccountProfilePhoto(uri: string): Promise<AccountProfile>;
+function uploadAccountProfilePhoto(uri: string, migrationDeviceId: string): Promise<ProfileMigrationResponse>;
+async function uploadAccountProfilePhoto(
+  uri: string,
+  migrationDeviceId?: string,
+): Promise<AccountProfile | ProfileMigrationResponse> {
+  const formData = new FormData();
+  formData.append('file', new File(uri));
+  if (migrationDeviceId) formData.append('device_id', migrationDeviceId);
+  const response = await fetch(
+    migrationDeviceId
+      ? `${API_URL}/users/profile/migrations/photo`
+      : `${API_URL}/users/profile/photo`,
+    {
+    method: migrationDeviceId ? 'POST' : 'PUT',
+    headers: apiAccessToken ? { Authorization: `Bearer ${apiAccessToken}` } : {},
+    body: formData,
+  });
+  if (!response.ok) {
+    const body = await response.text();
+    let detail = body;
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === 'object' && 'detail' in parsed) {
+        if (typeof parsed.detail === 'string') detail = parsed.detail;
+      }
+    } catch {
+      // Preserve the provider response when it is not JSON.
+    }
+    throw new Error(detail || `Profile photo upload failed (${response.status}).`);
+  }
+  return response.json() as Promise<AccountProfile | ProfileMigrationResponse>;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -271,7 +464,7 @@ function SwipeableTripStop({
 
   useEffect(() => {
     if (restored) {
-      Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 5 }).start();
+      Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start();
     }
   }, [restored, translationX]);
 
@@ -310,16 +503,16 @@ function SwipeableTripStop({
       }
       setDragging(false);
       Animated.parallel([
-        Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }),
-        Animated.spring(translationY, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }),
+        Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 0 }),
+        Animated.spring(translationY, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 0 }),
       ]).start();
     },
     onPanResponderTerminate: () => {
       setDragging(false);
       setSwiping(false);
       Animated.parallel([
-        Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }),
-        Animated.spring(translationY, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 4 }),
+        Animated.spring(translationX, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 0 }),
+        Animated.spring(translationY, { toValue: 0, useNativeDriver: true, speed: 24, bounciness: 0 }),
       ]).start();
     },
     onPanResponderTerminationRequest: () => false,
@@ -391,9 +584,9 @@ function NavigationBottomSheet({
   const dragStart = useRef(0);
   const currentY = useRef(0);
   const sheetHeight = viewportHeight > 0
-    ? Math.min(240, Math.max(188, viewportHeight * 0.34))
-    : 240;
-  const peekHeight = Math.min(78, sheetHeight);
+    ? Math.min(190, Math.max(180, viewportHeight * 0.23))
+    : 184;
+  const peekHeight = Math.min(86, sheetHeight);
   const collapsedOffset = sheetHeight - peekHeight;
 
   const animateTo = useCallback((shouldExpand: boolean) => {
@@ -404,7 +597,7 @@ function NavigationBottomSheet({
       toValue: target,
       useNativeDriver: true,
       speed: 20,
-      bounciness: 2,
+      bounciness: 0,
     }).start();
   }, [collapsedOffset, translateY]);
 
@@ -433,10 +626,10 @@ function NavigationBottomSheet({
   }, [collapsedOffset, expanded, translateY]);
 
   const actions = [
-    { icon: '🧭', label: 'Route Info', onPress: onRouteInfo },
-    { icon: vehicleLabel, label: 'Vehicle', onPress: onVehicle },
-    { icon: '↗', label: 'Share', onPress: onShare },
-    { icon: '🔖', label: 'Save Place', onPress: onSavePlace },
+    { Icon: Navigation, label: 'Route Info', onPress: onRouteInfo },
+    { Icon: Car, label: 'Vehicle', onPress: onVehicle },
+    { Icon: Share2, label: 'Share', onPress: onShare },
+    { Icon: Bookmark, label: 'Save Place', onPress: onSavePlace },
   ];
 
   return (
@@ -462,18 +655,20 @@ function NavigationBottomSheet({
               accessibilityRole="button"
               accessibilityLabel="Go to Home"
             >
-              <House color={C.white} size={27} strokeWidth={2} />
+              <House color={C.white} size={28} strokeWidth={2} />
             </Pressable>
-            <View style={s.navigationPeekMetrics}>
-              <View style={s.navigationPeekSummary}>
-                <Text style={s.navigationPeekDuration} numberOfLines={1}>{durationText}</Text>
-                <Text style={s.navigationPeekSubtitle} numberOfLines={1}>{distanceText}</Text>
-              </View>
-              <View style={s.navigationPeekDivider} />
-              <View style={s.navigationPeekSummary}>
+            <View style={s.navigationPeekDivider} />
+            <View style={s.navigationPeekSummary}>
+              <Text style={s.navigationPeekDuration} numberOfLines={1}>{durationText}</Text>
+              <Text style={s.navigationPeekSubtitle} numberOfLines={1}>{distanceText}</Text>
+            </View>
+            <View style={s.navigationPeekDivider} />
+            <View style={s.navigationPeekSummary}>
+              <View style={s.navigationPeekArrivalRow}>
+                <Flag color={C.white} size={21} strokeWidth={2} />
                 <Text style={s.navigationPeekArrival} numberOfLines={1}>{arrivalText}</Text>
-                <Text style={s.navigationPeekSubtitle}>Arrival</Text>
               </View>
+              <Text style={s.navigationPeekSubtitle}>Arrival</Text>
             </View>
             <Pressable
               onPress={onExit}
@@ -482,7 +677,7 @@ function NavigationBottomSheet({
               accessibilityLabel="Exit navigation"
             >
               <View style={s.navigationPeekExitContent}>
-                <X color={C.white} size={18} strokeWidth={2} />
+                <X color={C.bg} size={18} strokeWidth={1.8} />
                 <Text style={s.navigationPeekExitText}>Exit</Text>
               </View>
             </Pressable>
@@ -497,11 +692,9 @@ function NavigationBottomSheet({
                   accessibilityRole="button"
                   accessibilityLabel={action.label}
                 >
-                  {action.label === 'Share' ? (
-                    <Share2 color={C.blueLight} size={19} strokeWidth={2.2} />
-                  ) : (
-                    <Text style={s.navigationPeekActionIcon}>{action.icon}</Text>
-                  )}
+                  {action.label === 'Vehicle'
+                    ? <Text style={s.navigationPeekVehicleIcon}>{vehicleLabel}</Text>
+                    : <action.Icon color={C.blue} size={22} strokeWidth={2} />}
                   <Text style={s.navigationPeekActionLabel} numberOfLines={1}>{action.label}</Text>
                 </Pressable>
               ))}
@@ -555,16 +748,16 @@ function SlideToConfirm({ disabled, onConfirm }: { disabled: boolean; onConfirm:
           confirmedRef.current = false;
           setConfirmed(false);
           position.current = 0;
-          Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 3 }).start();
+          Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 0 }).start();
         });
         return;
       }
       position.current = 0;
-      Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 3 }).start();
+      Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 0 }).start();
     },
     onPanResponderTerminate: () => {
       position.current = 0;
-      Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 3 }).start();
+      Animated.spring(translateX, { toValue: 0, useNativeDriver: false, speed: 22, bounciness: 0 }).start();
     },
   }), [thumbSize, trackBorderWidth, translateX]);
 
@@ -601,31 +794,40 @@ function SlideToConfirm({ disabled, onConfirm }: { disabled: boolean; onConfirm:
             { transform: [{ translateX }] },
           ]}
         >
-          <Text style={s.sosSlideThumbText}>{confirmed ? '✓' : '›'}</Text>
+          {confirmed
+            ? <Check color={C.bg} size={28} strokeWidth={2} />
+            : <ArrowRight color={C.white} size={28} strokeWidth={1.8} />}
         </Animated.View>
       </View>
     </View>
   );
 }
 
-function Btn({ title, onPress, outline, danger, pill, disabled, small }: {
-  title: string; onPress: () => void; outline?: boolean; danger?: boolean; pill?: boolean; disabled?: boolean; small?: boolean;
+function Btn({ title, onPress, outline, danger, pill, disabled, small, icon }: {
+  title: string; onPress: () => void; outline?: boolean; danger?: boolean; pill?: boolean; disabled?: boolean; small?: boolean; icon?: string;
 }) {
+  const foregroundColor = danger || !outline ? C.bg : C.white;
   return (
     <Pressable
       disabled={disabled}
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: Boolean(disabled) }}
       style={({ pressed }) => [
         s.btn,
-        small && { minHeight: 38 },
+        small && { minHeight: 44 },
         outline && s.btnOutline,
         danger && { backgroundColor: C.red },
-        pill && { borderRadius: 30 },
+        pill && { borderRadius: RADIUS.sm },
         disabled && { opacity: 0.5 },
-        pressed && { opacity: 0.75 },
+        pressed && { opacity: 0.92 },
       ]}
     >
-      <Text style={s.btnText}>{title}</Text>
+      <View style={s.btnContent}>
+        {icon ? <LineGlyph name={icon} color={foregroundColor} size={18} /> : null}
+        <Text style={[s.btnText, { color: foregroundColor }]}>{title}</Text>
+      </View>
     </Pressable>
   );
 }
@@ -634,22 +836,37 @@ function Field({ label, value, onChangeText, placeholder, secure, keyboardType, 
   label?: string; value: string; onChangeText?: (v: string) => void; placeholder?: string;
   secure?: boolean; keyboardType?: 'default' | 'email-address' | 'phone-pad'; icon?: string; maxLength?: number;
 }) {
+  const [passwordVisible, setPasswordVisible] = useState(false);
   return (
     <View style={{ marginTop: 12 }}>
       {label ? <Text style={s.label}>{label}</Text> : null}
       <View style={s.inputWrap}>
-        {icon ? <Text style={s.inputIcon}>{icon}</Text> : null}
+        {icon ? <LineGlyph name={icon} size={18} /> : null}
         <TextInput
           value={value}
           onChangeText={onChangeText}
+          accessibilityLabel={label ?? placeholder ?? 'Input'}
           placeholder={placeholder ?? label}
           placeholderTextColor={C.muted}
-          secureTextEntry={secure}
+          secureTextEntry={secure && !passwordVisible}
           keyboardType={keyboardType}
           maxLength={maxLength}
           autoCapitalize="none"
-          style={s.input}
+          style={[s.input, secure && { paddingRight: SPACE.sm }]}
         />
+        {secure ? (
+          <Pressable
+            onPress={() => setPasswordVisible((visible) => !visible)}
+            accessibilityRole="button"
+            accessibilityLabel={passwordVisible ? 'Hide password' : 'Show password'}
+            hitSlop={8}
+            style={{ padding: SPACE.xs }}
+          >
+            {passwordVisible
+              ? <EyeOff color={C.muted} size={19} strokeWidth={1.8} />
+              : <Eye color={C.muted} size={19} strokeWidth={1.8} />}
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -678,7 +895,10 @@ function CountryPhoneField({ label, countryCode, onCountryCodeChange, value, onC
       <Text style={s.label}>{label}</Text>
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Pressable style={[s.inputWrap, { width: 110, justifyContent: 'center' }]} onPress={() => setPickerOpen(true)}>
-          <Text style={s.input}>{countryCode}  ▾</Text>
+        <View style={s.countryCodeValue}>
+          <Text style={s.input}>{countryCode}</Text>
+          <ChevronDown color={C.muted} size={16} strokeWidth={1.8} />
+        </View>
         </Pressable>
         <View style={[s.inputWrap, { flex: 1 }]}>
           <TextInput
@@ -720,11 +940,18 @@ function Row({ icon, title, value, onPress, valueColor, last }: {
   icon?: string; title: string; value?: string; onPress?: () => void; valueColor?: string; last?: boolean;
 }) {
   return (
-    <Pressable disabled={!onPress} onPress={onPress} style={[s.row, last && { borderBottomWidth: 0 }]}>
-      {icon ? <Text style={s.rowIcon}>{icon}</Text> : null}
+    <Pressable
+      disabled={!onPress}
+      onPress={onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityLabel={[title, value].filter(Boolean).join(', ')}
+      accessibilityState={{ disabled: !onPress }}
+      style={[s.row, last && { borderBottomWidth: 0 }]}
+    >
+      {icon ? <View style={s.rowIconWrap}><LineGlyph name={icon} size={18} /></View> : null}
       <Text style={s.rowTitle}>{title}</Text>
       {value ? <Text style={[s.rowValue, valueColor ? { color: valueColor } : null]}>{value}</Text> : null}
-      {onPress ? <Text style={s.arrow}>›</Text> : null}
+      {onPress ? <ChevronRight color={C.muted} size={18} strokeWidth={1.8} /> : null}
     </Pressable>
   );
 }
@@ -735,8 +962,11 @@ function Group({ children }: { children: React.ReactNode }) {
 
 function Chip({ label, active, onPress, icon }: { label: string; active?: boolean; onPress?: () => void; icon?: string }) {
   return (
-    <Pressable onPress={onPress} style={[s.chip, active && { backgroundColor: C.blue, borderColor: C.blue }]}>
-      <Text style={s.white12}>{icon ? `${icon} ` : ''}{label}</Text>
+    <Pressable onPress={onPress} style={[s.chip, active && s.chipActive]}>
+      <View style={s.chipContent}>
+        {icon ? <LineGlyph name={icon} size={16} color={active ? C.bg : C.muted} /> : null}
+        <Text style={[s.white12, active && { color: C.bg }]}>{label}</Text>
+      </View>
     </Pressable>
   );
 }
@@ -870,14 +1100,20 @@ function MapMockOld({ variant = 1, hazards = false }: { variant?: 1 | 2; hazards
     <View style={s.map} onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
       {size.w > 0 ? (
         <>
-          {roads.map(([a, b, t], i) => seg(a, b, t, '#2B3553', `r${i}`))}
-          {route.slice(0, -1).map((p, i) => seg(p, route[i + 1], 8, '#493CFF', `rt${i}`, true))}
+          {roads.map(([a, b, t], i) => seg(a, b, t, C.panel2, `r${i}`))}
+          {route.slice(0, -1).map((p, i) => seg(p, route[i + 1], 6, C.blue, `rt${i}`))}
           {pins.map((p, i) => (
-            <Text key={`p${i}`} style={[s.pin, { left: p[0] * size.w - 10, top: p[1] * size.h - 20 }]}>📍</Text>
+            <View key={`p${i}`} style={[s.pin, { left: p[0] * size.w - 10, top: p[1] * size.h - 20 }]}>
+              <MapPin color={C.blue} size={20} strokeWidth={1.8} />
+            </View>
           ))}
-          {hazards ? <Text style={[s.pin, { left: 0.55 * size.w - 10, top: 0.5 * size.h - 12 }]}>⚠️</Text> : null}
+          {hazards ? (
+            <View style={[s.pin, { left: 0.55 * size.w - 10, top: 0.5 * size.h - 12 }]}>
+              <TriangleAlert color={C.orange} size={20} strokeWidth={1.8} />
+            </View>
+          ) : null}
           <View style={[s.userDot, { left: 0.5 * size.w - 23, top: 0.82 * size.h - 23, bottom: undefined }]}>
-            <Text style={{ color: C.white, fontSize: 18 }}>➤</Text>
+            <Navigation color={C.white} size={18} strokeWidth={1.8} />
           </View>
         </>
       ) : null}
@@ -887,6 +1123,7 @@ function MapMockOld({ variant = 1, hazards = false }: { variant?: 1 | 2; hazards
 
 /* ───────────────────────── App ───────────────────────── */
 export default function App() {
+  const systemColorScheme = useColorScheme();
   const [stack, setStack] = useState<Screen[]>(['splash']);
   const screen = stack[stack.length - 1];
   const navAnimations = useRef(TABS.map((_, index) => new Animated.Value(index === 0 ? 1 : 0))).current;
@@ -944,10 +1181,17 @@ export default function App() {
   const [vehicleNumberDraft, setVehicleNumberDraft] = useState('');
   const [vehicleNumberLoading, setVehicleNumberLoading] = useState(true);
   const [vehicleEditorOpen, setVehicleEditorOpen] = useState(false);
+  const [deviceProfileMigration, setDeviceProfileMigration] = useState<DeviceProfileMigration | null>(null);
+  const [migrationSelection, setMigrationSelection] = useState<ProfileMigrationCategory[]>([]);
+  const [migrationModalOpen, setMigrationModalOpen] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const migrationPromptedUsers = useRef(new Set<string>());
   const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
   const [savedPlacesLoading, setSavedPlacesLoading] = useState(true);
   const [savedPlacesPickerOpen, setSavedPlacesPickerOpen] = useState(false);
   const [profilePhotoUri, setProfilePhotoUri] = useState<string | null>(null);
+  const [profilePhotoPreviewOpen, setProfilePhotoPreviewOpen] = useState(false);
+  const [profilePhotoActionsOpen, setProfilePhotoActionsOpen] = useState(false);
   const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>([]);
   const [savedRoutesLoading, setSavedRoutesLoading] = useState(false);
   const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
@@ -1017,9 +1261,10 @@ export default function App() {
   const [reportDescription, setReportDescription] = useState('');
   const [reportPhotoUri, setReportPhotoUri] = useState<string | null>(null);
   const [reportLocation, setReportLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [reportSubmitting, setReportSubmitting] = useState(false);
   const [foodFilter, setFoodFilter] = useState<'Veg' | 'Non-Veg'>('Veg');
-  const [darkMode, setDarkMode] = useState<'Off' | 'On' | 'System'>('System');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [darkMode, setDarkMode] = useState<ThemeMode>('System');
+  const [, setThemeRevision] = useState(0);
   const [shareInfo, setShareInfo] = useState(true);
   const [bloodGroup, setBloodGroup] = useState('');
   const [notes, setNotes] = useState('');
@@ -1033,59 +1278,186 @@ export default function App() {
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyCategory, setNearbyCategory] = useState('');
   const [nearbyError, setNearbyError] = useState('');
+  const isDarkMode = darkMode === 'On' || (darkMode === 'System' && systemColorScheme === 'dark');
 
   useEffect(() => {
-    AsyncStorage.getItem('safepath-vehicle-number')
-      .then((savedNumber) => {
-        if (savedNumber) setVehicleNumber(savedNumber);
+    AsyncStorage.getItem('safepath-dark-mode')
+      .then((savedMode) => {
+        if (savedMode === 'Off' || savedMode === 'On' || savedMode === 'System') setDarkMode(savedMode);
       })
       .catch((error) => {
-        Alert.alert('Vehicle details unavailable', error instanceof Error ? error.message : 'Could not load the saved vehicle number.');
-      })
-      .finally(() => setVehicleNumberLoading(false));
-  }, []);
-
-  useEffect(() => {
-    AsyncStorage.getItem('safepath-emergency-contacts')
-      .then((savedContacts) => {
-        if (!savedContacts) return;
-        const parsed: unknown = JSON.parse(savedContacts);
-        if (!Array.isArray(parsed) || !parsed.every((item) =>
-          item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.phone === 'string'
-        )) {
-          throw new Error('Saved emergency contacts have an invalid format.');
-        }
-        setEmergencyContacts(parsed as EmergencyContact[]);
-      })
-      .catch((error) => {
-        Alert.alert('Emergency contacts unavailable', error instanceof Error ? error.message : 'Could not load saved contacts.');
-      })
-      .finally(() => setContactsLoading(false));
-  }, []);
-
-  useEffect(() => {
-    AsyncStorage.getItem(SAVED_PLACES_KEY)
-      .then((savedPlacesJson) => {
-        if (!savedPlacesJson) return;
-        const parsed: unknown = JSON.parse(savedPlacesJson);
-        if (!Array.isArray(parsed) || !parsed.every(isSavedPlace)) {
-          throw new Error('Saved places have an invalid format.');
-        }
-        setSavedPlaces(parsed);
-      })
-      .catch((error) => {
-        Alert.alert('Saved places unavailable', error instanceof Error ? error.message : 'Could not load saved places.');
-      })
-      .finally(() => setSavedPlacesLoading(false));
-  }, []);
-
-  useEffect(() => {
-    AsyncStorage.getItem(PROFILE_PHOTO_KEY)
-      .then(setProfilePhotoUri)
-      .catch((error) => {
-        Alert.alert('Profile photo unavailable', error instanceof Error ? error.message : 'Could not load your profile photo.');
+        Alert.alert('Appearance setting unavailable', error instanceof Error ? error.message : 'Could not load the saved appearance setting.');
       });
   }, []);
+
+  useEffect(() => {
+    applyColorScheme(darkMode, systemColorScheme === 'dark');
+    s = createStyles();
+    refreshLiveMapStyles();
+    setThemeRevision((revision) => revision + 1);
+  }, [darkMode, systemColorScheme]);
+
+  const selectDarkMode = useCallback((mode: ThemeMode) => {
+    setDarkMode(mode);
+    AsyncStorage.setItem('safepath-dark-mode', mode).catch((error) => {
+      Alert.alert('Appearance setting could not be saved', error instanceof Error ? error.message : 'Please try again.');
+    });
+  }, []);
+
+  function applyAccountProfile(profile: AccountProfile, accountUserId: string) {
+    setUser((current) => current?.id === accountUserId
+      ? { ...current, display_name: profile.display_name, phone_number: profile.phone_number }
+      : current);
+    setVehicleNumber(profile.vehicle_number ?? '');
+    setEmergencyContacts(profile.emergency_contacts);
+    setSavedPlaces(profile.saved_places);
+    setProfilePhotoUri(profile.profile_photo_data);
+    setBloodGroup(profile.emergency_details.blood_group);
+    setNotes(profile.emergency_details.notes);
+    setShareInfo(profile.emergency_details.share_info);
+    setName(profile.emergency_details.name || profile.display_name || '');
+    const phoneDigits = (profile.emergency_details.phone || profile.phone_number || '').replace(/\D/g, '');
+    setPhone(phoneDigits.length >= 10 ? phoneDigits.slice(-10) : phoneDigits);
+    setCountryCode('+91');
+    setVehicleNumberLoading(false);
+    setContactsLoading(false);
+    setSavedPlacesLoading(false);
+  }
+
+  function updateAccountProfile(patch: AccountProfilePatch) {
+    return api<AccountProfile>('/users/profile', { method: 'PATCH', body: patch });
+  }
+
+  useEffect(() => {
+    if (user) return;
+    let active = true;
+    void AsyncStorage.multiGet([
+      VEHICLE_NUMBER_KEY,
+      EMERGENCY_CONTACTS_KEY,
+      SAVED_PLACES_KEY,
+      PROFILE_PHOTO_KEY,
+    ]).then((entries) => {
+      if (!active) return;
+      const values = Object.fromEntries(entries);
+      const savedNumber = values[VEHICLE_NUMBER_KEY];
+      if (savedNumber) setVehicleNumber(savedNumber);
+      const contactsJson = values[EMERGENCY_CONTACTS_KEY];
+      if (contactsJson) {
+        const parsed: unknown = JSON.parse(contactsJson);
+        if (!Array.isArray(parsed) || !parsed.every((item) =>
+          item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.phone === 'string'
+        )) throw new Error('Saved emergency contacts have an invalid format.');
+        setEmergencyContacts(parsed as EmergencyContact[]);
+      }
+      const placesJson = values[SAVED_PLACES_KEY];
+      if (placesJson) {
+        const parsed: unknown = JSON.parse(placesJson);
+        if (!Array.isArray(parsed) || !parsed.every(isSavedPlace)) throw new Error('Saved places have an invalid format.');
+        setSavedPlaces(parsed);
+      }
+      setProfilePhotoUri(values[PROFILE_PHOTO_KEY] ?? null);
+    }).catch((error: unknown) => {
+      if (active) Alert.alert('Saved profile data unavailable', error instanceof Error ? error.message : 'Could not load saved profile data.');
+    }).finally(() => {
+      if (!active) return;
+      setVehicleNumberLoading(false);
+      setContactsLoading(false);
+      setSavedPlacesLoading(false);
+    });
+    return () => { active = false; };
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) {
+      setDeviceProfileMigration(null);
+      setMigrationSelection([]);
+      setMigrationModalOpen(false);
+      return;
+    }
+    let active = true;
+    setVehicleNumberLoading(true);
+    setContactsLoading(true);
+    setSavedPlacesLoading(true);
+    setVehicleNumber('');
+    setEmergencyContacts([]);
+    setSavedPlaces([]);
+    setProfilePhotoUri(null);
+    setBloodGroup('');
+    setNotes('');
+    setShareInfo(true);
+    setName(user.display_name ?? '');
+    setPhone('');
+    void (async () => {
+      try {
+        const profile = await api<AccountProfile>('/users/profile');
+        if (!active) return;
+        applyAccountProfile(profile, user.id);
+
+        const deviceId = await getProfileMigrationDeviceId();
+        const completed = await api<ProfileMigrationStatus>(
+          `/users/profile/migrations?device_id=${encodeURIComponent(deviceId)}`
+        );
+        const entries = await AsyncStorage.multiGet([
+          VEHICLE_NUMBER_KEY,
+          EMERGENCY_CONTACTS_KEY,
+          SAVED_PLACES_KEY,
+          PROFILE_PHOTO_KEY,
+        ]);
+        if (!active) return;
+        const values = Object.fromEntries(entries);
+        const migrated = new Set(completed.completed_categories);
+        const migration: DeviceProfileMigration = { deviceId, categories: [] };
+        const savedNumber = values[VEHICLE_NUMBER_KEY]?.trim();
+        if (savedNumber && !migrated.has('vehicle_details')) {
+          migration.vehicleNumber = savedNumber;
+          migration.categories.push('vehicle_details');
+        }
+
+        const contactsJson = values[EMERGENCY_CONTACTS_KEY];
+        if (contactsJson) {
+          const parsed: unknown = JSON.parse(contactsJson);
+          if (!Array.isArray(parsed) || !parsed.every((item) =>
+            item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.phone === 'string'
+          )) throw new Error('Saved emergency contacts have an invalid format.');
+          if (parsed.length > 0 && !migrated.has('emergency_contacts')) {
+            migration.emergencyContacts = parsed as EmergencyContact[];
+            migration.categories.push('emergency_contacts');
+          }
+        }
+
+        const placesJson = values[SAVED_PLACES_KEY];
+        if (placesJson) {
+          const parsed: unknown = JSON.parse(placesJson);
+          if (!Array.isArray(parsed) || !parsed.every(isSavedPlace)) throw new Error('Saved places have an invalid format.');
+          if (parsed.length > 0 && !migrated.has('saved_places')) {
+            migration.savedPlaces = parsed;
+            migration.categories.push('saved_places');
+          }
+        }
+
+        const legacyPhoto = values[PROFILE_PHOTO_KEY];
+        if (legacyPhoto && !migrated.has('profile_photo')) {
+          migration.profilePhotoUri = legacyPhoto;
+          migration.categories.push('profile_photo');
+        }
+
+        setDeviceProfileMigration(migration.categories.length > 0 ? migration : null);
+        setMigrationSelection([]);
+        if (migration.categories.length > 0 && !migrationPromptedUsers.current.has(user.id)) {
+          migrationPromptedUsers.current.add(user.id);
+          setMigrationModalOpen(true);
+        }
+      } catch (error: unknown) {
+        if (active) Alert.alert('Account profile unavailable', error instanceof Error ? error.message : 'Could not sync your account profile.');
+      } finally {
+        if (!active) return;
+        setVehicleNumberLoading(false);
+        setContactsLoading(false);
+        setSavedPlacesLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user) {
@@ -1435,11 +1807,42 @@ export default function App() {
       return;
     }
     try {
-      await AsyncStorage.setItem('safepath-vehicle-number', number);
+      if (user) {
+        await updateAccountProfile({ vehicle_number: number });
+      } else {
+        await AsyncStorage.setItem(VEHICLE_NUMBER_KEY, number);
+      }
       setVehicleNumber(number);
       setVehicleEditorOpen(false);
     } catch (error) {
       Alert.alert('Could not save vehicle number', error instanceof Error ? error.message : 'Please try again.');
+    }
+  }
+
+  async function saveEmergencyDetails() {
+    if (phone && phone.length !== 10) {
+      Alert.alert('Invalid phone number', 'Enter exactly 10 digits after the +91 country code.');
+      return;
+    }
+    try {
+      if (user) {
+        const profile = await updateAccountProfile({
+          display_name: name.trim() || null,
+          phone_number: phone ? `${countryCode}${phone}` : null,
+          emergency_details: {
+            name: name.trim(),
+            phone: phone ? `${countryCode}${phone}` : '',
+            blood_group: bloodGroup,
+            notes,
+            share_info: shareInfo,
+          },
+        });
+        applyAccountProfile(profile, user.id);
+      }
+      Alert.alert('Saved', 'Emergency details updated.');
+      back();
+    } catch (error) {
+      Alert.alert('Could not save details', error instanceof Error ? error.message : 'Please try again.');
     }
   }
 
@@ -1471,7 +1874,8 @@ export default function App() {
       { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name: contactName, phone: phoneDigits },
     ];
     try {
-      await AsyncStorage.setItem('safepath-emergency-contacts', JSON.stringify(updatedContacts));
+      if (user) await updateAccountProfile({ emergency_contacts: updatedContacts });
+      else await AsyncStorage.setItem(EMERGENCY_CONTACTS_KEY, JSON.stringify(updatedContacts));
       setEmergencyContacts(updatedContacts);
       setContactEditorOpen(false);
     } catch (error) {
@@ -1485,7 +1889,8 @@ export default function App() {
     if (pendingEmergencyContactUndoTimer.current) clearTimeout(pendingEmergencyContactUndoTimer.current);
     const updatedContacts = emergencyContacts.filter((item) => item.id !== contact.id);
     try {
-      await AsyncStorage.setItem('safepath-emergency-contacts', JSON.stringify(updatedContacts));
+      if (user) await updateAccountProfile({ emergency_contacts: updatedContacts });
+      else await AsyncStorage.setItem(EMERGENCY_CONTACTS_KEY, JSON.stringify(updatedContacts));
       setEmergencyContacts(updatedContacts);
       setPendingEmergencyContactUndo({ contact, index });
       pendingEmergencyContactUndoTimer.current = setTimeout(() => {
@@ -1507,7 +1912,8 @@ export default function App() {
     const restoredContacts = [...emergencyContacts];
     restoredContacts.splice(Math.max(0, Math.min(pending.index, restoredContacts.length)), 0, pending.contact);
     try {
-      await AsyncStorage.setItem('safepath-emergency-contacts', JSON.stringify(restoredContacts));
+      if (user) await updateAccountProfile({ emergency_contacts: restoredContacts });
+      else await AsyncStorage.setItem(EMERGENCY_CONTACTS_KEY, JSON.stringify(restoredContacts));
       setEmergencyContacts(restoredContacts);
       setRestoredEmergencyContactId(pending.contact.id);
       setPendingEmergencyContactUndo(null);
@@ -1566,11 +1972,46 @@ export default function App() {
     }
   }
 
-  /* splash → login */
+  /* Restore the saved account session before leaving the splash screen. */
   useEffect(() => {
     if (screen !== 'splash') return;
-    const t = setTimeout(() => setStack(['login']), 1500);
-    return () => clearTimeout(t);
+    let active = true;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const storedSession = await AsyncStorage.getItem(AUTH_SESSION_KEY);
+          if (!active) return;
+          if (!storedSession) {
+            setStack(['login']);
+            return;
+          }
+
+          let parsedSession: unknown;
+          try {
+            parsedSession = JSON.parse(storedSession);
+          } catch {
+            await AsyncStorage.removeItem(AUTH_SESSION_KEY);
+            throw new Error('Saved sign-in data was invalid and has been cleared.');
+          }
+          if (!isAuthSession(parsedSession)) {
+            await AsyncStorage.removeItem(AUTH_SESSION_KEY);
+            throw new Error('Saved sign-in data was invalid and has been cleared.');
+          }
+
+          apiAccessToken = parsedSession.access_token;
+          setUser(parsedSession.user);
+          setStack(['home']);
+        } catch (error) {
+          if (!active) return;
+          Alert.alert('Saved sign-in unavailable', error instanceof Error ? error.message : 'Could not restore your sign-in.');
+          setStack(['login']);
+        }
+      })();
+    }, 1500);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [screen]);
 
   useEffect(() => {
@@ -1587,6 +2028,65 @@ export default function App() {
   }, []);
 
   /* API actions */
+  async function importSelectedDeviceData() {
+    if (!user || !deviceProfileMigration || migrationSelection.length === 0) return;
+    setMigrationBusy(true);
+    let importedCount = 0;
+    try {
+      for (const category of migrationSelection) {
+        let result: ProfileMigrationResponse;
+        if (category === 'profile_photo') {
+          if (!deviceProfileMigration.profilePhotoUri) continue;
+          result = await uploadAccountProfilePhoto(
+            deviceProfileMigration.profilePhotoUri,
+            deviceProfileMigration.deviceId,
+          );
+        } else {
+          const categoryPayload = category === 'vehicle_details'
+            ? { vehicle_number: deviceProfileMigration.vehicleNumber }
+            : category === 'emergency_contacts'
+              ? { emergency_contacts: deviceProfileMigration.emergencyContacts }
+              : { saved_places: deviceProfileMigration.savedPlaces };
+          result = await api<ProfileMigrationResponse>('/users/profile/migrations', {
+            method: 'POST',
+            body: {
+              device_id: deviceProfileMigration.deviceId,
+              category,
+              ...categoryPayload,
+            },
+          });
+        }
+
+        applyAccountProfile(result.profile, user.id);
+        const storageKeys: Record<ProfileMigrationCategory, string> = {
+          profile_photo: PROFILE_PHOTO_KEY,
+          emergency_contacts: EMERGENCY_CONTACTS_KEY,
+          vehicle_details: VEHICLE_NUMBER_KEY,
+          saved_places: SAVED_PLACES_KEY,
+        };
+        await AsyncStorage.removeItem(storageKeys[category]);
+        if (category === 'profile_photo') {
+          await AsyncStorage.removeItem(PROFILE_PHOTO_PENDING_USER_KEY);
+        }
+        importedCount += 1;
+        setDeviceProfileMigration((current) => {
+          if (!current) return null;
+          const remaining = current.categories.filter((item) => item !== category);
+          return remaining.length > 0 ? { ...current, categories: remaining } : null;
+        });
+        setMigrationSelection((current) => current.filter((item) => item !== category));
+      }
+      setMigrationModalOpen(false);
+      if (importedCount > 0) {
+        Alert.alert('Device data uploaded', 'The selected data was confirmed on your account. Unselected device data was kept on this device.');
+      }
+    } catch (error) {
+      Alert.alert('Device data not fully uploaded', error instanceof Error ? error.message : 'Please try again. Your unconfirmed device data was kept.');
+    } finally {
+      setMigrationBusy(false);
+    }
+  }
+
   async function login() {
     if (!email.trim() || !password) {
       Alert.alert('Missing details', 'Enter your email and password to continue.');
@@ -1594,16 +2094,43 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const u = await api<User>('/users/login', {
+      const auth = await api<AuthSession>('/users/login', {
         method: 'POST',
         body: { email: email.trim(), password },
       });
-      setUser(u);
+      await persistAuthSession(auth);
+      setUser(auth.user);
       setStack(['home']);
     } catch (e) {
       Alert.alert('Unable to connect', e instanceof Error ? e.message : 'Please try again.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function logout() {
+    try {
+      if (apiAccessToken) await api<void>('/users/session', { method: 'DELETE' });
+    } catch (error) {
+      Alert.alert('Sign-out warning', error instanceof Error ? error.message : 'The server session could not be revoked.');
+    } finally {
+      try {
+        await AsyncStorage.removeItem(AUTH_SESSION_KEY);
+      } catch (error) {
+        Alert.alert('Sign-out warning', error instanceof Error ? error.message : 'Saved sign-in data could not be cleared.');
+      }
+      apiAccessToken = null;
+      setUser(null);
+      setVehicleNumber('');
+      setEmergencyContacts([]);
+      setSavedPlaces([]);
+      setProfilePhotoUri(null);
+      setBloodGroup('');
+      setNotes('');
+      setShareInfo(true);
+      setName('');
+      setPhone('');
+      setStack(['login']);
     }
   }
 
@@ -1708,7 +2235,8 @@ export default function App() {
 
     const updatedPlaces = [...savedPlaces, sharedLocation];
     try {
-      await AsyncStorage.setItem(SAVED_PLACES_KEY, JSON.stringify(updatedPlaces));
+      if (user) await updateAccountProfile({ saved_places: updatedPlaces });
+      else await AsyncStorage.setItem(SAVED_PLACES_KEY, JSON.stringify(updatedPlaces));
       setSavedPlaces(updatedPlaces);
       Alert.alert('Place saved', `${sharedLocation.name} was added to your saved places.`);
     } catch (error) {
@@ -1749,7 +2277,7 @@ export default function App() {
     }
     setLoading(true);
     try {
-      const createdUser = await api<User>('/users', {
+      const auth = await api<AuthSession>('/users', {
         method: 'POST',
         body: {
           email: email.trim(),
@@ -1760,7 +2288,8 @@ export default function App() {
           password_confirmation: passwordConfirmation,
         },
       });
-      setUser(createdUser);
+      await persistAuthSession(auth);
+      setUser(auth.user);
       setStack(['home']);
     } catch (error) {
       Alert.alert('Could not create account', error instanceof Error ? error.message : 'Please try again.');
@@ -1876,8 +2405,13 @@ export default function App() {
         Alert.alert('Profile photo unavailable', 'The selected image could not be read.');
         return;
       }
-      await AsyncStorage.setItem(PROFILE_PHOTO_KEY, uri);
-      setProfilePhotoUri(uri);
+      if (user) {
+        const profile = await uploadAccountProfilePhoto(uri);
+        applyAccountProfile(profile, user.id);
+      } else {
+        await AsyncStorage.setItem(PROFILE_PHOTO_KEY, uri);
+        setProfilePhotoUri(uri);
+      }
     } catch (error) {
       Alert.alert('Profile photo failed', error instanceof Error ? error.message : 'Could not save your profile photo.');
     }
@@ -1890,23 +2424,26 @@ export default function App() {
         text: 'Remove',
         style: 'destructive',
         onPress: () => {
-          void AsyncStorage.removeItem(PROFILE_PHOTO_KEY)
-            .then(() => setProfilePhotoUri(null))
-            .catch((error) => {
+          void (async () => {
+            try {
+              if (user) {
+                const profile = await api<AccountProfile>('/users/profile/photo', { method: 'DELETE' });
+                applyAccountProfile(profile, user.id);
+              } else {
+                await AsyncStorage.removeItem(PROFILE_PHOTO_KEY);
+                setProfilePhotoUri(null);
+              }
+            } catch (error) {
               Alert.alert('Profile photo failed', error instanceof Error ? error.message : 'Could not remove your profile photo.');
-            });
+            }
+          })();
         },
       },
     ]);
   }
 
   function openProfilePhotoActions() {
-    Alert.alert('Profile photo', profilePhotoUri ? 'Choose an action.' : 'Add a profile photo.', [
-      { text: 'Take photo', onPress: () => { void chooseProfilePhoto('camera'); } },
-      { text: 'Choose from gallery', onPress: () => { void chooseProfilePhoto('gallery'); } },
-      ...(profilePhotoUri ? [{ text: 'Remove photo', style: 'destructive' as const, onPress: removeProfilePhoto }] : []),
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    setProfilePhotoActionsOpen(true);
   }
 
   async function openReportForm() {
@@ -2147,10 +2684,9 @@ export default function App() {
   function renderSplash() {
     return (
       <View style={[s.center, { flex: 1, paddingTop: 110 }]}>
-        <Text style={s.shield}>🛡️</Text>
+        <ShieldCheck color={C.blue} size={72} strokeWidth={1.7} />
         <Text style={s.brand}>SafePath AI</Text>
-        <Text style={s.tagline}>Smart Emergency &{'\n'}Intelligent Navigation</Text>
-        <Text style={[s.muted, { marginTop: 10, fontSize: 13 }]}>Your Safety, Our Priority</Text>
+        <Text style={s.tagline}>Emergency support and{'\n'}navigation</Text>
         <ActivityIndicator color={C.blueLight} style={{ marginTop: 40 }} />
       </View>
     );
@@ -2172,7 +2708,7 @@ export default function App() {
     return (
       <View>
         <View style={[s.center, { paddingTop: 30, paddingBottom: 14 }]}>
-          <Text style={[s.shield, { fontSize: 54 }]}>🛡️</Text>
+          <ShieldCheck color={C.blue} size={52} strokeWidth={1.7} />
           <Text style={s.h1}>{signUpMode ? 'Create Account' : 'Welcome Back!'}</Text>
           <Text style={s.white12}>{signUpMode ? 'Enter your details to get started' : 'Login to continue'}</Text>
         </View>
@@ -2185,9 +2721,10 @@ export default function App() {
             <Field label="Confirm password" value={passwordConfirmation} onChangeText={setPasswordConfirmation} placeholder="Enter password again" icon="🔒" secure maxLength={64} />
             <View style={{ marginTop: 10 }}>
               {passwordRules.map(([rule, passed]) => (
-                <Text key={rule} style={[s.muted, { color: passed ? C.green : C.muted, fontSize: 12, marginTop: 3 }]}>
-                  {passed ? '✓' : '·'} {rule}
-                </Text>
+                <View key={rule} style={s.passwordRule}>
+                  {passed ? <Check color={C.green} size={14} strokeWidth={2} /> : <View style={s.passwordRuleDot} />}
+                  <Text style={[s.muted, { color: passed ? C.green : C.muted, fontSize: 12 }]}>{rule}</Text>
+                </View>
               ))}
             </View>
           </>
@@ -2208,7 +2745,7 @@ export default function App() {
             <Text style={[s.muted, { textAlign: 'center', marginVertical: 18 }]}>or continue with</Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <View style={{ flex: 1 }}><Btn title="G  Google" outline onPress={() => Alert.alert('Google sign-in', 'Connect your Google OAuth provider here.')} /></View>
-              <View style={{ flex: 1 }}><Btn title="📞  Phone" outline onPress={() => Alert.alert('Phone sign-in', 'Connect your OTP provider here.')} /></View>
+              <View style={{ flex: 1 }}><Btn title="Phone" icon="📞" outline onPress={() => Alert.alert('Phone sign-in', 'Connect your OTP provider here.')} /></View>
             </View>
             <Btn title="Continue as Guest" outline onPress={() => setStack(['home'])} />
           </>
@@ -2240,7 +2777,7 @@ export default function App() {
     return (
       <View>
         <View style={[s.center, { paddingTop: 30, paddingBottom: 14 }]}>
-          <Text style={[s.shield, { fontSize: 54 }]}>🛡️</Text>
+          <ShieldCheck color={C.blue} size={52} strokeWidth={1.7} />
           <Text style={s.h1}>Reset Password</Text>
           <Text style={s.white12}>Choose a new password for your account</Text>
         </View>
@@ -2270,14 +2807,24 @@ export default function App() {
               )}
             </Pressable>
             <View>
-            <Text style={s.greeting}>Hello, {displayName.split(' ')[0]} 😊</Text>
+            <Text style={s.greeting}>Hello, {displayName.split(' ')[0]}</Text>
             <Text style={s.muted}>Drive Safe, Stay Safe</Text>
             </View>
           </View>
-          <Text style={{ fontSize: 20 }} onPress={() => tab('community')}>🔔</Text>
+          <Pressable
+            onPress={() => tab('community')}
+            style={s.iconButton}
+            accessibilityRole="button"
+            accessibilityLabel="Open alerts"
+          >
+            <Bell color={C.white} size={20} strokeWidth={1.8} />
+          </Pressable>
         </View>
         <Pressable style={s.search} onPress={() => go('navigate')}>
-          <Text style={s.muted}>⌕  Where do you want to go?</Text>
+          <View style={s.searchContent}>
+            <Search color={C.muted} size={18} strokeWidth={1.8} />
+            <Text style={s.muted}>Where do you want to go?</Text>
+          </View>
         </Pressable>
 
         <View style={s.hero}>
@@ -2286,26 +2833,26 @@ export default function App() {
             <Text style={s.heroSub}>Build a route from your selected places</Text>
             <Pressable style={s.heroBtn} onPress={() => go('trip')}><Text style={s.heroBtnText}>Plan Trip</Text></Pressable>
           </View>
-          <Text style={{ fontSize: 56 }}>🚘</Text>
+          <Car color={C.muted} size={38} strokeWidth={1.6} />
         </View>
 
         <View style={s.tileRow}>
           {[['🧭', 'Navigation', 'navigate'], ['🗒️', 'Trip Planner', 'trip'], ['⚙️', 'Nearby services', 'nearby']].map(([i, l, t]) => (
             <Pressable key={l} style={s.tile} onPress={() => go(t as Screen)}>
-              <Text style={{ fontSize: 26 }}>{i}</Text>
+              <LineGlyph name={i} size={24} color={C.muted} />
               <Text style={s.tileLabel}>{l}</Text>
             </Pressable>
           ))}
         </View>
 
         <Pressable style={s.comms} onPress={() => go('comm')}>
-          <Text style={{ fontSize: 28 }}>📶</Text>
+          <LineGlyph name="📶" size={24} color={C.blue} />
           <View style={{ flex: 1, marginLeft: 12 }}>
             <Text style={s.rowTitle}>Communication</Text>
             <Text style={s.muted}>Connected</Text>
             <Text style={s.muted}>6 Peers Nearby</Text>
           </View>
-          <Text style={{ fontSize: 24 }}>🛜</Text>
+          <LineGlyph name="🛜" size={20} />
         </Pressable>
 
         <Section>Recent Trips</Section>
@@ -2357,6 +2904,7 @@ export default function App() {
             name: name ?? 'Selected location',
           })}
           onRouteSummary={setRouteSummary}
+          vehicleType={navigationVehicle}
         />
 
         <NavigationBottomSheet
@@ -2424,7 +2972,7 @@ export default function App() {
             clearTripResult();
           }}
         >
-          <Text style={{ color: C.blueLight }}>＋  Add Stop</Text>
+          <View style={s.btnContent}><Plus color={C.blue} size={18} /><Text style={s.linkActionText}>Add stop</Text></View>
         </Pressable>
         <Section>Destination — Place B</Section>
         <TripPlaceField
@@ -2448,7 +2996,7 @@ export default function App() {
               accessibilityRole="button"
               accessibilityState={{ selected: vehicle === value }}
             >
-              <Text style={{ fontSize: 22 }}>{icon}</Text>
+              <LineGlyph name={icon} size={22} color={C.muted} />
               <Text style={s.white12}>{label}</Text>
             </Pressable>
           ))}
@@ -2486,6 +3034,7 @@ export default function App() {
               <LiveMap
                 apiUrl={API_URL}
                 style={{ height: 320 }}
+                dark={isDarkMode}
                 showSearch={false}
                 showRoutePanel={false}
                 initialCenter={{ lat: tripOrigin.lat, lng: tripOrigin.lng }}
@@ -2541,7 +3090,7 @@ export default function App() {
         <Pressable onPress={() => triggerSos('manual')} style={s.sosOuter}>
           <View style={s.sosInner}>
             <Text style={s.sosText}>SOS</Text>
-            <Text style={s.white12}>Tap to Activate</Text>
+            <Text style={[s.white12, { color: C.bg }]}>Tap to activate</Text>
           </View>
         </Pressable>
         <Text style={[s.muted, { textAlign: 'center', marginVertical: 14 }]}>Share live location and{'\n'}alert your contacts</Text>
@@ -2575,12 +3124,12 @@ export default function App() {
             <Row icon="👤" title="No emergency contacts added" last />
           )}
         </View>
-        <Pressable style={s.addBtn} onPress={openContactEditor}><Text style={{ color: C.blueLight }}>＋  Add Contact</Text></Pressable>
+        <Pressable style={s.addBtn} onPress={openContactEditor}><View style={s.btnContent}><Plus color={C.blue} size={18} /><Text style={s.linkActionText}>Add contact</Text></View></Pressable>
 
         <View style={s.tileRow}>
           {[['🏥', 'Emergency Contacts'], ['👮', 'Police station'], ['🚑', 'Ambulance']].map(([i, l]) => (
             <Pressable key={l} style={s.tile} onPress={() => Alert.alert(l, 'Calling nearest service…')}>
-              <Text style={{ fontSize: 26 }}>{i}</Text>
+              <LineGlyph name={i} size={24} color={C.muted} />
               <Text style={s.tileLabel}>{l}</Text>
             </Pressable>
           ))}
@@ -2599,20 +3148,23 @@ export default function App() {
     return (
       <>
         <View style={s.comms}>
-          <Text style={{ fontSize: 28 }}>📶</Text>
+          <LineGlyph name="📶" size={24} color={C.blue} />
           <View style={{ flex: 1, marginLeft: 12 }}>
             <Text style={s.rowTitle}>Bluetooth Help Network</Text>
             <Text style={s.muted}>{bleStatus === 'ready' ? 'Advertising and ready' : bleStatus === 'starting' ? 'Starting Bluetooth…' : 'Bluetooth unavailable'}</Text>
             <Text style={s.muted}>{savedBlePeers.filter((peer) => peer.connected).length} connected · {savedBlePeers.length}/{MAX_SAVED_BLE_PEERS} saved</Text>
           </View>
-          <Text style={{ fontSize: 24 }}>ᛒ</Text>
+          <LineGlyph name="ᛒ" size={20} />
         </View>
         <View style={[s.group, { padding: 14, marginTop: 12 }]}>
           <Text style={s.rowTitle}>My Status</Text>
           <View style={[s.rowBetween, { marginTop: 8 }]}>
-            <Text style={{ color: bleStatus === 'ready' ? C.green : C.orange }}>
-              ● {bleStatus === 'ready' ? 'Available to SafePath devices nearby' : bleStatus === 'starting' ? 'Connecting…' : 'Not available'}
-            </Text>
+            <View style={s.statusLabelRow}>
+              <View style={[s.statusDot, { backgroundColor: bleStatus === 'ready' ? C.green : C.orange }]} />
+              <Text style={{ color: bleStatus === 'ready' ? C.green : C.orange, fontFamily: FONT, fontSize: TYPE.bodySmall }}>
+                {bleStatus === 'ready' ? 'Available to SafePath devices nearby' : bleStatus === 'starting' ? 'Connecting…' : 'Not available'}
+              </Text>
+            </View>
             <Text style={s.white12}>
               Battery: {batteryLoading ? 'Checking…' : batteryLevel === null ? 'Unavailable' : `${batteryLevel}%`}
             </Text>
@@ -2626,7 +3178,7 @@ export default function App() {
             const signal = signalStrength(peer.rssi);
             return (
               <View key={peer.id} style={[s.row, index === savedBlePeers.length - 1 && { borderBottomWidth: 0 }]}>
-                <Text style={s.rowIcon}>📍</Text>
+                <View style={s.rowIconWrap}><LineGlyph name="📍" size={18} /></View>
                 <View style={{ flex: 1 }}>
                   <Text style={s.rowTitle}>{peer.name}</Text>
                   <Text style={s.muted}>{peer.connected ? 'Connected by Bluetooth' : 'Not connected'}</Text>
@@ -2649,9 +3201,10 @@ export default function App() {
             void scanForBluetoothPeers();
           }}
         >
-          <Text style={{ color: C.blueLight }}>
-            ＋  {savedBlePeers.length >= MAX_SAVED_BLE_PEERS ? 'Maximum devices added' : 'Add Nearby Device'}
-          </Text>
+          <View style={s.btnContent}>
+            <Plus color={C.blue} size={18} />
+            <Text style={s.linkActionText}>{savedBlePeers.length >= MAX_SAVED_BLE_PEERS ? 'Maximum devices added' : 'Add nearby device'}</Text>
+          </View>
         </Pressable>
         {bleError ? <Text style={[s.muted, { color: C.red, marginTop: 8 }]}>{bleError}</Text> : null}
         <Text style={[s.muted, { marginTop: 10 }]}>
@@ -2676,12 +3229,13 @@ export default function App() {
       ['👮', 'Police', 'police'],
       ['🏧', 'ATM', 'atm'],
     ] as const;
-    const places = [
-      { n: 'Green Leaf Restaurant', t: 'Veg', d: '0.6 km', r: 4.2 },
-      { n: 'Spicy Hub Restaurant', t: 'Non-Veg', d: '0.8 km', r: 4.1 },
-      { n: 'Food Corner', t: 'Veg', d: '1.6 km', r: 4.5 },
-      { n: 'Biryani House', t: 'Non-Veg', d: '2.1 km', r: 4.3 },
-    ].filter((p) => p.t === foodFilter && p.n.toLowerCase().includes(search.toLowerCase()));
+    const restaurants = nearbyCategory === 'restaurant'
+      ? nearbyPlaces
+        .filter((place) => place.distance_m <= 5000
+          && place.diet_type === foodFilter
+          && place.name.toLowerCase().includes(search.trim().toLowerCase()))
+        .sort((a, b) => a.distance_m - b.distance_m || a.name.localeCompare(b.name))
+      : [];
     return (
       <>
         <Field value={search} onChangeText={setSearch} placeholder="Search services" icon="⌕" />
@@ -2691,6 +3245,7 @@ export default function App() {
               setNearbyLoading(true);
               setNearbyCategory(category);
               setNearbyError('');
+              setNearbyPlaces([]);
               Location.requestForegroundPermissionsAsync()
                 .then(async (permission) => {
                   if (permission.status !== 'granted') throw new Error('Location permission is required to find nearby services.');
@@ -2705,9 +3260,11 @@ export default function App() {
                     && typeof (item as NearbyPlace).lat === 'number'
                     && typeof (item as NearbyPlace).lng === 'number'
                     && typeof (item as NearbyPlace).distance_m === 'number'
-                  ));
+                    && (item as NearbyPlace).distance_m >= 0
+                    && (item as NearbyPlace).distance_m <= 5000
+                  )).sort((a, b) => a.distance_m - b.distance_m || a.name.localeCompare(b.name));
                   setNearbyPlaces(places);
-                  go('navigate');
+                  if (category !== 'restaurant') go('navigate');
                 })
                 .catch((error) => {
                   const message = error instanceof Error ? error.message : 'Nearby services could not be loaded.';
@@ -2727,18 +3284,45 @@ export default function App() {
           : null}
         <Section>Restaurants</Section>
         <View style={{ flexDirection: 'row', gap: 10 }}>
-          <View style={{ flex: 1 }}><Btn title="🌿 Veg Only" small outline={foodFilter !== 'Veg'} onPress={() => setFoodFilter('Veg')} /></View>
-          <View style={{ flex: 1 }}><Btn title="🔺 Non-Veg Only" small outline={foodFilter !== 'Non-Veg'} danger={foodFilter === 'Non-Veg'} onPress={() => setFoodFilter('Non-Veg')} /></View>
+          <View style={{ flex: 1 }}>
+            <Btn
+              title="Veg only"
+              icon="🌿"
+              small
+              outline={foodFilter !== 'Veg'}
+              onPress={() => setFoodFilter('Veg')}
+            />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Btn
+              title="Non-veg only"
+              icon="🔺"
+              small
+              outline={foodFilter !== 'Non-Veg'}
+              danger={foodFilter === 'Non-Veg'}
+              onPress={() => setFoodFilter('Non-Veg')}
+            />
+          </View>
         </View>
-        {places.length === 0 ? <Text style={[s.muted, { marginTop: 14 }]}>No results found.</Text> : null}
-        {places.map((p) => (
-          <View key={p.n} style={s.place}>
-            <Text style={{ fontSize: 30 }}>🍽️</Text>
+        {nearbyCategory !== 'restaurant' ? (
+          <Text style={[s.muted, { marginTop: 4 }]}>Select Restaurants above to find nearby places.</Text>
+        ) : nearbyLoading ? (
+          <ActivityIndicator color={C.blueLight} style={{ marginTop: 12 }} />
+        ) : restaurants.length === 0 ? (
+          <Text style={[s.muted, { marginTop: 4 }]}>
+            {nearbyPlaces.length
+              ? `No ${foodFilter === 'Veg' ? 'vegetarian' : 'non-vegetarian'} restaurants with a verified dietary tag match your search within 5 km.`
+              : 'No nearby restaurants found within 5 km.'}
+          </Text>
+        ) : restaurants.map((place) => (
+          <View key={`${place.name}-${place.lat}-${place.lng}`} style={s.place}>
+            <Utensils color={C.muted} size={22} strokeWidth={1.8} />
             <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={s.rowTitle}>{p.n}</Text>
-              <Text style={[s.muted, { color: p.t === 'Veg' ? C.green : C.red }]}>{p.t} / {p.d}</Text>
+              <Text style={s.rowTitle}>{place.name}</Text>
+              <Text style={[s.muted, { color: foodFilter === 'Veg' ? C.green : C.red }]}>
+                {foodFilter} / {(place.distance_m / 1000).toFixed(1)} km
+              </Text>
             </View>
-            <Text style={{ color: C.yellow }}>★ {p.r}</Text>
           </View>
         ))}
       </>
@@ -2767,7 +3351,7 @@ export default function App() {
             .filter((x) => x.toLowerCase().includes(search.toLowerCase()))
             .map((x, i, arr) => {
               const [n, sz] = x.split('|');
-              return <Row key={n} icon="🗺️" title={n} value={`${sz}  ⬇`} onPress={() => setDl(Math.min(100, dl + 10))} last={i === arr.length - 1} />;
+              return <Row key={n} icon="🗺️" title={n} value={sz} onPress={() => setDl(Math.min(100, dl + 10))} last={i === arr.length - 1} />;
             })}
         </Group>
       </>
@@ -2844,9 +3428,12 @@ export default function App() {
         <View style={[s.center, { paddingVertical: 18 }]}>
           <Pressable
             style={s.avatar}
-            onPress={openProfilePhotoActions}
+            onPress={() => {
+              if (profilePhotoUri) setProfilePhotoPreviewOpen(true);
+              else openProfilePhotoActions();
+            }}
             accessibilityRole="button"
-            accessibilityLabel={profilePhotoUri ? 'Change or remove profile photo' : 'Add profile photo'}
+            accessibilityLabel={profilePhotoUri ? 'View profile photo' : 'Add profile photo'}
           >
             {profilePhotoUri ? (
               <Image source={{ uri: profilePhotoUri }} style={s.avatarImage} resizeMode="cover" />
@@ -2854,13 +3441,21 @@ export default function App() {
               <Text style={s.avatarText}>{initials}</Text>
             )}
           </Pressable>
-          <Pressable onPress={openProfilePhotoActions} accessibilityRole="button">
-            <Text style={s.profilePhotoAction}>{profilePhotoUri ? 'Change photo' : 'Add profile photo'}</Text>
-          </Pressable>
           <Text style={[s.h1, { marginTop: 10 }]}>{displayName}</Text>
           <Text style={s.muted}>{user?.email ?? ''}</Text>
         </View>
         <Group>
+          {deviceProfileMigration ? (
+            <Row
+              icon="📥"
+              title="Import device data"
+              value={`${deviceProfileMigration.categories.length} categories available`}
+              onPress={() => {
+                setMigrationSelection([]);
+                setMigrationModalOpen(true);
+              }}
+            />
+          ) : null}
           <Row
             icon="🚗"
             title="My Vehicle"
@@ -2887,7 +3482,7 @@ export default function App() {
             onPress={() => go('route')}
           />
           <Row icon="⚙️" title="Settings" onPress={() => go('settings')} />
-          <Row icon="🚪" title="Logout" onPress={() => { setUser(null); setStack(['login']); }} last />
+          <Row icon="🚪" title="Logout" onPress={() => { void logout(); }} last />
         </Group>
       </>
     );
@@ -2910,7 +3505,7 @@ export default function App() {
           <Btn title="I Need Help" danger pill onPress={() => { triggerSos('accident'); setStack(['home']); }} />
           <Btn title="I'm Fine, Cancel" outline pill onPress={() => setStack(['home'])} />
         </View>
-        <Text style={[s.muted, { marginTop: 24, textAlign: 'center' }]}>🌐 Your location will be shared with emergency contacts.</Text>
+        <Text style={[s.muted, { marginTop: 24, textAlign: 'center' }]}>Your location will be shared with emergency contacts.</Text>
       </View>
     );
   }
@@ -2992,7 +3587,7 @@ export default function App() {
             {report.media_url ? (
               <Image source={{ uri: report.media_url }} style={{ width: 44, height: 44, borderRadius: 8 }} resizeMode="cover" />
             ) : (
-              <Text style={{ fontSize: 30 }}>{reportIcon[report.incident_type] ?? '⚠️'}</Text>
+              <LineGlyph name={reportIcon[report.incident_type] ?? '⚠️'} size={24} color={C.muted} />
             )}
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={s.rowTitle}>{report.incident_type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</Text>
@@ -3008,12 +3603,17 @@ export default function App() {
                 } catch (error) {
                   Alert.alert('Vote could not be saved', error instanceof Error ? error.message : 'Please try again.');
                 }
-              }}><Text style={{ color: C.red, fontSize: 18 }}>▲ {report.upvotes}</Text></Pressable>
+              }}>
+                <View style={s.voteCount}>
+                  <ArrowUp color={C.red} size={16} strokeWidth={1.8} />
+                  <Text style={s.voteText}>{report.upvotes}</Text>
+                </View>
+              </Pressable>
             </View>
           </Pressable>
         ))}
         <Pressable style={s.fab} onPress={openReportForm}>
-          <Text style={s.btnText}>＋ Report</Text>
+          <View style={s.btnContent}><Plus color={C.white} size={18} /><Text style={s.btnText}>Report</Text></View>
         </Pressable>
 
         <Modal
@@ -3077,9 +3677,15 @@ export default function App() {
               <Text style={s.h1}>Create Community Report</Text>
               <Text style={s.muted}>Incident type</Text>
               <View style={s.reportTypeGrid}>
-                {([['pothole', '⚠️ Pothole'], ['traffic_jam', '🚗 Traffic Jam'], ['accident', '🚨 Accident'], ['flooded_road', '🌊 Flooded Road']] as [ReportType, string][]).map(([type, label]) => (
+                {([
+                  ['pothole', '⚠️', 'Pothole'],
+                  ['traffic_jam', '🚗', 'Traffic jam'],
+                  ['accident', '🚨', 'Accident'],
+                  ['flooded_road', '🌊', 'Flooded road'],
+                ] as [ReportType, string, string][]).map(([type, icon, label]) => (
                   <Pressable key={type} onPress={() => setReportType(type)} style={[s.reportTypeChip, reportType === type && { backgroundColor: C.blue, borderColor: C.blue }]}>
-                    <Text style={s.white12}>{label}</Text>
+                    <LineGlyph name={icon} size={16} color={reportType === type ? C.bg : C.muted} />
+                    <Text style={[s.white12, reportType === type && { color: C.bg }]}>{label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -3094,8 +3700,8 @@ export default function App() {
                 </>
               ) : (
                 <View style={{ flexDirection: 'row', gap: 10 }}>
-                  <View style={{ flex: 1 }}><Btn title="📷 Camera" outline onPress={() => captureReportPhoto('camera')} /></View>
-                  <View style={{ flex: 1 }}><Btn title="🖼 Gallery" outline onPress={() => captureReportPhoto('gallery')} /></View>
+                  <View style={{ flex: 1 }}><Btn title="Camera" outline onPress={() => captureReportPhoto('camera')} /></View>
+                  <View style={{ flex: 1 }}><Btn title="Gallery" outline onPress={() => captureReportPhoto('gallery')} /></View>
                 </View>
               )}
               <Text style={[s.muted, { marginTop: 12 }]}>Location: {reportLocation ? `${reportLocation.lat.toFixed(5)}, ${reportLocation.lng.toFixed(5)}` : 'Fetching GPS…'}</Text>
@@ -3127,7 +3733,13 @@ export default function App() {
           <Text style={s.rowTitle}>Dark Mode</Text>
           <View style={s.segment}>
             {(['Off', 'On', 'System'] as const).map((o) => (
-              <Pressable key={o} onPress={() => setDarkMode(o)} style={[s.seg, darkMode === o && { backgroundColor: C.blue }]}>
+              <Pressable
+                key={o}
+                onPress={() => selectDarkMode(o)}
+                style={[s.seg, darkMode === o && { backgroundColor: C.blue }]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: darkMode === o }}
+              >
                 <Text style={s.white12}>{o}</Text>
               </Pressable>
             ))}
@@ -3142,8 +3754,8 @@ export default function App() {
           <Row icon="🔐" title="Privacy & Security" onPress={() => Alert.alert('Privacy & Security', 'Privacy settings.')} last />
         </Group>
         <Group>
-          <Row icon="ℹ️" title="About SafePath AI" value="Version 2.0.0" onPress={() => Alert.alert('SafePath AI', `Version 2.0.0\nAPI: ${API_URL}`)} />
-          <Row icon="🚪" title="Logout" onPress={() => { setUser(null); setStack(['login']); }} last />
+          <Row icon="ℹ️" title="About SafePath AI" value="Version 2.0.0" onPress={() => Alert.alert('SafePath AI', 'Version 2.0.0')} />
+          <Row icon="🚪" title="Logout" onPress={() => { void logout(); }} last />
         </Group>
       </>
     );
@@ -3152,6 +3764,7 @@ export default function App() {
   function renderEmergency() {
     return (
       <>
+        <Text style={[s.white12, { textAlign: 'center', fontSize: 14, marginTop: 4 }]}>Fill only if you want to share{'\n'}during emergency</Text>
         <Section>Emergency Contacts</Section>
         {contactsLoading ? <Text style={s.muted}>Loading saved contacts…</Text> : null}
         {!contactsLoading && emergencyContacts.length === 0 && !pendingEmergencyContactUndo ? (
@@ -3183,9 +3796,8 @@ export default function App() {
           ? <TripStopUndoStrip message="Contact removed" onUndo={undoEmergencyContactRemoval} />
           : null}
         <Pressable style={s.addBtn} onPress={openContactEditor}>
-          <Text style={{ color: C.blueLight }}>＋  Add Contact</Text>
+          <View style={s.btnContent}><Plus color={C.blue} size={18} /><Text style={s.linkActionText}>Add contact</Text></View>
         </Pressable>
-        <Text style={[s.white12, { textAlign: 'center', fontSize: 14, marginTop: 4 }]}>Fill only if you want to share{'\n'}during emergency</Text>
         <Field label="Name" value={name} onChangeText={setName} />
         <CountryPhoneField label="Phone" countryCode={countryCode} onCountryCodeChange={setCountryCode} value={phone} onChangeText={setPhone} />
         <View style={{ marginTop: 12 }}>
@@ -3207,14 +3819,7 @@ export default function App() {
           <Text style={[s.rowTitle, { flex: 1 }]}>Share this info with{'\n'}emergency contacts</Text>
           <Switch value={shareInfo} onValueChange={setShareInfo} trackColor={{ true: C.yellow, false: C.border }} thumbColor={C.white} />
         </View>
-        <Btn title="Save" onPress={() => {
-          if (phone && phone.length !== 10) {
-            Alert.alert('Invalid phone number', 'Enter exactly 10 digits after the +91 country code.');
-            return;
-          }
-          Alert.alert('Saved', 'Emergency details updated.');
-          back();
-        }} />
+        <Btn title="Save" onPress={() => { void saveEmergencyDetails(); }} />
       </>
     );
   }
@@ -3259,7 +3864,7 @@ export default function App() {
     const animations = navAnimations.map((progress, index) =>
       Animated.timing(progress, {
         toValue: TABS[index].key === activeTab ? 1 : 0,
-        duration: 420,
+        duration: 180,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: false,
       }),
@@ -3271,9 +3876,9 @@ export default function App() {
   }, [activeTab, navAnimations, showTabs]);
 
   return (
-    <View style={[s.outer, isDanger && { backgroundColor: '#1D1426' }]}>
+    <View style={[s.outer, isDanger && { backgroundColor: C.redDark }]}>
     <SafeAreaView
-      style={[s.safe, s.phone, isDanger && { backgroundColor: '#1D1426' }]}
+      style={[s.safe, s.phone, isDanger && { backgroundColor: C.redDark }]}
       onLayout={(event) => {
         const { width, height } = event.nativeEvent.layout;
         const bounds = { width, height };
@@ -3286,7 +3891,136 @@ export default function App() {
         }
       }}
     >
-      <StatusBar barStyle="light-content" />
+      <StatusBar
+        barStyle={isDarkMode ? 'light-content' : 'dark-content'}
+      />
+      <Modal
+        visible={migrationModalOpen && Boolean(deviceProfileMigration)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!migrationBusy) setMigrationModalOpen(false);
+        }}
+      >
+        <View style={s.vehicleModalBackdrop}>
+          <View style={s.vehicleModal}>
+            <Text style={s.h1}>Import device data?</Text>
+            <Text style={[s.muted, { marginTop: 8 }]}>
+              This data is stored on this device. Choose only items that belong to you. Selected items will be uploaded to {user?.email ?? 'your account'} after you confirm; unselected items stay on this device.
+            </Text>
+            {deviceProfileMigration?.categories.map((category) => {
+              const selected = migrationSelection.includes(category);
+              const descriptions: Record<ProfileMigrationCategory, string> = {
+                profile_photo: profilePhotoUri ? 'Profile photo (replaces current photo)' : 'Profile photo',
+                emergency_contacts: `Emergency contacts (${deviceProfileMigration.emergencyContacts?.length ?? 0})`,
+                vehicle_details: vehicleNumber ? 'Vehicle details (replaces current)' : 'Vehicle details',
+                saved_places: `Saved places (${deviceProfileMigration.savedPlaces?.length ?? 0})`,
+              };
+              return (
+                <Pressable
+                  key={category}
+                  style={[s.migrationOption, selected && s.tripChoiceActive]}
+                  onPress={() => setMigrationSelection((current) => selected
+                    ? current.filter((item) => item !== category)
+                    : [...current, category]
+                  )}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: selected }}
+                  disabled={migrationBusy}
+                >
+                  <View style={[s.migrationCheckbox, selected && s.migrationCheckboxSelected]}>
+                    {selected ? <Text style={s.migrationCheckboxText}>✓</Text> : null}
+                  </View>
+                  <Text style={s.rowTitle}>{descriptions[category]}</Text>
+                </Pressable>
+              );
+            })}
+            <Text style={[s.mini, { marginTop: 10 }]}>Contacts and places are merged without duplicates. Selected vehicle details or profile photo replace the current account value.</Text>
+            <Text style={[s.mini, { marginTop: 10 }]}>Nothing uploads until you choose items and confirm below.</Text>
+            <Btn
+              title={migrationBusy ? 'Uploading…' : 'Upload selected data'}
+              disabled={migrationBusy || migrationSelection.length === 0}
+              onPress={() => { void importSelectedDeviceData(); }}
+            />
+            <Btn
+              title="Not now"
+              outline
+              disabled={migrationBusy}
+              onPress={() => setMigrationModalOpen(false)}
+            />
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={profilePhotoPreviewOpen && Boolean(profilePhotoUri)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setProfilePhotoPreviewOpen(false)}
+      >
+        <View style={s.profilePhotoPreviewBackdrop}>
+          <Pressable
+            style={s.profilePhotoPreviewClose}
+            onPress={() => setProfilePhotoPreviewOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close profile photo"
+          >
+            <X color={C.white} size={24} />
+          </Pressable>
+          <Pressable
+            style={s.profilePhotoPreviewEdit}
+            onPress={() => {
+              setProfilePhotoPreviewOpen(false);
+              openProfilePhotoActions();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Edit profile photo"
+          >
+            <Text style={s.profilePhotoPreviewEditText}>Edit</Text>
+          </Pressable>
+          {profilePhotoUri ? (
+            <Image source={{ uri: profilePhotoUri }} style={s.profilePhotoPreviewImage} resizeMode="contain" />
+          ) : null}
+        </View>
+      </Modal>
+      <Modal
+        visible={profilePhotoActionsOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setProfilePhotoActionsOpen(false)}
+      >
+        <View style={s.vehicleModalBackdrop}>
+          <View style={s.vehicleModal}>
+            <Text style={s.h1}>Edit profile photo</Text>
+            <Text style={[s.muted, { marginTop: 6 }]}>Choose how to update your photo.</Text>
+            <Btn
+              title="Take photo"
+              onPress={() => {
+                setProfilePhotoActionsOpen(false);
+                void chooseProfilePhoto('camera');
+              }}
+            />
+            <Btn
+              title="Choose from gallery"
+              outline
+              onPress={() => {
+                setProfilePhotoActionsOpen(false);
+                void chooseProfilePhoto('gallery');
+              }}
+            />
+            {profilePhotoUri ? (
+              <Btn
+                title="Remove photo"
+                outline
+                onPress={() => {
+                  setProfilePhotoActionsOpen(false);
+                  removeProfilePhoto();
+                }}
+              />
+            ) : null}
+            <Btn title="Cancel" outline onPress={() => setProfilePhotoActionsOpen(false)} />
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={savedPlacesPickerOpen}
         transparent
@@ -3303,12 +4037,12 @@ export default function App() {
                 style={s.savedPlaceOption}
                 onPress={() => openSavedPlace(place)}
               >
-                <Text style={s.navigationVehicleIcon}>📍</Text>
+                <LineGlyph name="📍" size={20} />
                 <View style={{ flex: 1 }}>
                   <Text style={s.rowTitle}>{place.name}</Text>
                   <Text style={s.mini}>{place.lat.toFixed(5)}, {place.lng.toFixed(5)}</Text>
                 </View>
-                <Text style={s.arrow}>›</Text>
+                <ChevronRight color={C.muted} size={18} strokeWidth={1.8} />
               </Pressable>
             ))}
             <Btn title="Cancel" outline onPress={() => setSavedPlacesPickerOpen(false)} />
@@ -3339,9 +4073,9 @@ export default function App() {
                   setNavigationVehiclePickerOpen(false);
                 }}
               >
-                <Text style={s.navigationVehicleIcon}>{icon}</Text>
+                <LineGlyph name={icon} size={20} />
                 <Text style={s.rowTitle}>{label}</Text>
-                {navigationVehicle === value ? <Text style={s.navigationVehicleSelected}>✓</Text> : null}
+                {navigationVehicle === value ? <Check color={C.green} size={18} strokeWidth={2} /> : null}
               </Pressable>
             ))}
             <Btn title="Cancel" outline onPress={() => setNavigationVehiclePickerOpen(false)} />
@@ -3470,7 +4204,7 @@ export default function App() {
                 .filter((peer) => !savedBlePeers.some((savedPeer) => savedPeer.id === peer.id))
                 .map((peer) => (
                   <View key={peer.id} style={s.row}>
-                    <Text style={s.rowIcon}>📍</Text>
+                    <View style={s.rowIconWrap}><LineGlyph name="📍" size={18} /></View>
                     <View style={{ flex: 1 }}>
                       <Text style={s.rowTitle}>{peer.name}</Text>
                       <Text style={s.muted}>Bluetooth signal {peer.rssi} dBm</Text>
@@ -3569,6 +4303,21 @@ export default function App() {
         >
           {content()}
         </View>
+      ) : screen === 'login' ? (
+        <ImageBackground
+          source={require('./assets/city.jpg')}
+          resizeMode="cover"
+          style={s.authBackground}
+          imageStyle={s.authBackgroundImage}
+        >
+          <View pointerEvents="none" style={s.authBackgroundOverlay} />
+          <ScrollView
+            contentContainerStyle={[s.content, s.authContent]}
+            keyboardShouldPersistTaps="handled"
+          >
+            {content()}
+          </ScrollView>
+        </ImageBackground>
       ) : (
         <ScrollView
           contentContainerStyle={[s.content, showTabs && { paddingBottom: 96 }]}
@@ -3641,142 +4390,158 @@ export default function App() {
 }
 
 /* ───────────────────────── Styles ───────────────────────── */
-const s = StyleSheet.create({
+const createStyles = () => StyleSheet.create({
   outer: { flex: 1, backgroundColor: C.bg, alignItems: 'center' },
   phone: { width: '100%', maxWidth: 430, position: 'relative' },
   safe: { flex: 1, backgroundColor: C.bg },
-  content: { padding: 18, paddingBottom: 30 },
+  content: { padding: SPACE.lg, paddingBottom: SPACE.xxl },
+  authBackground: { flex: 1, backgroundColor: C.bg },
+  authBackgroundImage: { opacity: 0.8 },
+  authBackgroundOverlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(4,7,20,0.52)' },
+  authContent: { flexGrow: 1, justifyContent: 'center' },
   center: { alignItems: 'center', justifyContent: 'center' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  greetingBlock: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
-  homeAvatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.blue, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#4B4F6D', overflow: 'hidden' },
+  countryCodeValue: { flexDirection: 'row', alignItems: 'center', width: '100%', gap: SPACE.sm },
+  searchContent: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
+  statusLabelRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: SPACE.sm },
+  statusDot: { width: 8, height: 8, borderRadius: 4 },
+  iconButton: { width: 44, height: 44, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center' },
+  greetingBlock: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginTop: SPACE.md },
+  homeAvatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.panel2, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border, overflow: 'hidden' },
   homeAvatarImage: { width: '100%', height: '100%' },
-  homeAvatarText: { color: C.white, fontSize: 15, fontWeight: '700' },
+  homeAvatarText: { color: C.white, fontSize: 15, fontWeight: '600', fontFamily: FONT },
+  passwordRule: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, marginTop: SPACE.xs },
+  passwordRuleDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.muted, marginHorizontal: 4.5 },
 
   shield: { fontSize: 84 },
-  brand: { color: C.white, fontSize: 34, fontWeight: '700', marginTop: 12 },
-  tagline: { color: C.white, fontSize: 18, textAlign: 'center', marginTop: 8, lineHeight: 26 },
-  h1: { color: C.white, fontSize: 24, fontWeight: '700', marginTop: 8 },
-  h2: { color: C.white, fontSize: 18, fontWeight: '700', marginBottom: 8 },
-  muted: { color: C.muted, fontSize: 12, marginTop: 2 },
-  mini: { color: C.muted, fontSize: 10, marginTop: 2 },
-  white12: { color: C.white, fontSize: 12 },
-  link: { color: C.blueLight, fontSize: 12, textAlign: 'right', marginTop: 8, marginBottom: 6 },
+  brand: { color: C.white, fontSize: TYPE.brand, fontWeight: '700', fontFamily: FONT, marginTop: SPACE.md },
+  tagline: { color: C.muted, fontSize: 16, fontFamily: FONT, textAlign: 'center', marginTop: SPACE.sm, lineHeight: 24 },
+  h1: { color: C.white, fontSize: TYPE.title, fontWeight: '700', fontFamily: FONT, marginTop: SPACE.sm },
+  h2: { color: C.white, fontSize: TYPE.section, fontWeight: '600', fontFamily: FONT, marginBottom: SPACE.sm },
+  muted: { color: C.muted, fontSize: TYPE.bodySmall, fontFamily: FONT, marginTop: 2, lineHeight: 19 },
+  mini: { color: C.muted, fontSize: TYPE.caption, fontFamily: FONT, marginTop: 2 },
+  white12: { color: C.white, fontSize: TYPE.bodySmall, fontFamily: FONT },
+  link: { color: C.blue, fontSize: 14, fontFamily: FONT, textAlign: 'right', marginTop: SPACE.sm, marginBottom: SPACE.sm },
 
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 50, paddingBottom: 14 },
-  headerTitle: { flex: 1, color: C.white, fontSize: 18, fontWeight: '600', textAlign: 'center' },
-  backButton: { width: 40, height: 40, borderRadius: 12, backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: SPACE.lg, paddingTop: 50, paddingBottom: SPACE.md },
+  headerTitle: { flex: 1, color: C.white, fontSize: 18, fontWeight: '600', fontFamily: FONT, textAlign: 'center' },
+  backButton: { width: 44, height: 44, borderRadius: RADIUS.md, backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
 
-  btn: { backgroundColor: C.blue, borderRadius: 9, minHeight: 46, justifyContent: 'center', alignItems: 'center', marginTop: 14 },
-  btnOutline: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#3F4BA5' },
-  btnText: { color: C.white, fontWeight: '700', fontSize: 14 },
+  btn: { backgroundColor: C.blue, borderRadius: RADIUS.sm, minHeight: 48, justifyContent: 'center', alignItems: 'center', marginTop: SPACE.md },
+  btnOutline: { backgroundColor: 'transparent', borderWidth: 1, borderColor: C.border },
+  btnContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACE.sm, paddingHorizontal: SPACE.md },
+  btnText: { color: C.white, fontWeight: '600', fontSize: TYPE.body, fontFamily: FONT },
+  linkActionText: { color: C.blue, fontWeight: '500', fontSize: TYPE.bodySmall, fontFamily: FONT },
 
-  label: { color: '#B9BAD0', fontSize: 12, marginBottom: 6 },
-  inputWrap: { backgroundColor: C.panel, borderColor: C.border, borderWidth: 1, borderRadius: 9, paddingHorizontal: 13, minHeight: 48, flexDirection: 'row', alignItems: 'center' },
-  inputIcon: { color: C.muted, marginRight: 8, fontSize: 14 },
-  input: { flex: 1, color: C.white, fontSize: 14, paddingVertical: 10 },
+  label: { color: C.muted, fontSize: TYPE.bodySmall, fontFamily: FONT, marginBottom: SPACE.sm },
+  inputWrap: { backgroundColor: C.bg2, borderColor: C.border, borderWidth: 1, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.md, minHeight: 48, flexDirection: 'row', alignItems: 'center' },
+  input: { flex: 1, color: C.white, fontSize: TYPE.body, fontFamily: FONT, paddingVertical: 10 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.65)', justifyContent: 'center', padding: 24 },
-  modalCard: { backgroundColor: C.panel, borderRadius: 12, padding: 16, borderWidth: 1, borderColor: C.border },
+  modalCard: { backgroundColor: C.panel, borderRadius: RADIUS.md, padding: SPACE.lg, borderWidth: 1, borderColor: C.border },
 
-  section: { color: C.white, fontSize: 15, fontWeight: '700', marginTop: 20, marginBottom: 10 },
-  group: { backgroundColor: C.panel, borderRadius: 11, borderWidth: 1, borderColor: C.border, overflow: 'hidden', marginTop: 12 },
-  placeSuggestion: { backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, borderRadius: 8, padding: 10, marginTop: 6 },
+  section: { color: C.white, fontSize: TYPE.section, fontWeight: '600', fontFamily: FONT, marginTop: SPACE.xl, marginBottom: SPACE.md },
+  group: { backgroundColor: 'transparent', marginTop: SPACE.sm },
+  placeSuggestion: { backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, borderRadius: RADIUS.sm, padding: SPACE.md, marginTop: SPACE.sm },
   tripSwipeWrap: { position: 'relative' },
   tripSwipeDeleteUnderlay: { position: 'absolute', top: 0, bottom: 10, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, backgroundColor: C.red, borderRadius: 10, paddingRight: 18 },
   contactSwipeDeleteUnderlay: { top: 8, bottom: 0 },
   tripSwipeDeleteHidden: { opacity: 0 },
   tripSwipeDeleteText: { color: C.white, fontSize: 13, fontWeight: '700' },
   tripStop: { gap: 6, marginBottom: 10, backgroundColor: C.bg, borderRadius: 9 },
-  tripStopDragging: { backgroundColor: C.panel2, borderRadius: 10, elevation: 8, zIndex: 1 },
+  tripStopDragging: { backgroundColor: C.panel2, borderRadius: RADIUS.md, elevation: ELEVATION.medium, zIndex: 1 },
   tripReorderHint: { color: C.muted, fontSize: 11, marginTop: -4, marginBottom: 4 },
-  tripUndoStrip: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#54252F', borderRadius: 9, paddingHorizontal: 14, marginTop: 12, marginBottom: 10 },
+  tripUndoStrip: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: C.redDark, borderRadius: RADIUS.sm, paddingHorizontal: SPACE.md, marginTop: SPACE.md, marginBottom: SPACE.sm },
   tripUndoText: { color: C.white, fontSize: 13 },
-  tripUndoAction: { color: '#FFD166', fontSize: 14, fontWeight: '700', paddingVertical: 8, paddingHorizontal: 6 },
+  tripUndoAction: { color: C.yellow, fontSize: 14, fontWeight: '600', paddingVertical: SPACE.sm, paddingHorizontal: 6 },
   tripPlaceFieldRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   tripPlaceFieldMain: { flex: 1, minWidth: 0 },
   holdConfirm: { width: 68, height: 48, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  holdConfirmSegment: { position: 'absolute', width: 5, height: 4, borderRadius: 2, backgroundColor: '#7792FF' },
-  holdConfirmTrack: { position: 'absolute', left: 0, top: -10, width: 68, height: 68, borderRadius: 34, borderWidth: 4, borderColor: '#24263C', backgroundColor: '#17182A' },
-  holdConfirmButton: { position: 'absolute', left: 10, top: 0, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1D1D32' },
-  holdConfirmButtonComplete: { backgroundColor: '#16352F' },
-  holdConfirmCaption: { position: 'absolute', top: 58, left: 0, right: 0, color: '#A9A9C3', fontSize: 9, lineHeight: 12, textAlign: 'center' },
+  holdConfirmSegment: { position: 'absolute', width: 5, height: 4, borderRadius: 2, backgroundColor: C.blue },
+  holdConfirmTrack: { position: 'absolute', left: 0, top: -10, width: 68, height: 68, borderRadius: 34, borderWidth: 4, borderColor: C.border, backgroundColor: C.bg2 },
+  holdConfirmButton: { position: 'absolute', left: 10, top: 0, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: C.panel2 },
+  holdConfirmButtonComplete: { backgroundColor: C.green },
+  holdConfirmCaption: { position: 'absolute', top: 58, left: 0, right: 0, color: C.muted, fontSize: 11, lineHeight: 15, textAlign: 'center' },
   disabledText: { opacity: 0.3 },
   vehicleGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  tripChoice: { width: '48%', minHeight: 72, alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, padding: 10 },
+  tripChoice: { width: '48%', minHeight: 72, alignItems: 'center', justifyContent: 'center', gap: SPACE.sm, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md },
   tripChoiceActive: { borderColor: C.blue, backgroundColor: C.panel2 },
   preferenceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  preferenceChoice: { width: '48%', minHeight: 86, backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, padding: 10 },
-  tripError: { color: '#FF9A9A', fontSize: 13, marginTop: 12 },
-  tripMap: { height: 320, borderRadius: 14, overflow: 'hidden', marginTop: 8 },
-  routeOption: { backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, padding: 12, marginTop: 8 },
+  preferenceChoice: { width: '48%', minHeight: 86, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md },
+  tripError: { color: C.red, fontSize: 13, marginTop: SPACE.md },
+  tripMap: { height: 320, borderRadius: RADIUS.md, overflow: 'hidden', marginTop: SPACE.sm },
+  routeOption: { backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.sm },
   row: { minHeight: 50, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: C.border },
-  rowIcon: { color: C.orange, fontSize: 16, width: 30 },
-  rowTitle: { color: C.white, fontSize: 14, fontWeight: '500' },
-  rowValue: { color: C.muted, fontSize: 12, marginLeft: 'auto', marginRight: 6 },
-  arrow: { color: C.muted, fontSize: 22, marginLeft: 'auto' },
+  rowIconWrap: { width: 30, alignItems: 'flex-start', justifyContent: 'center' },
+  rowTitle: { color: C.white, fontSize: 15, fontWeight: '500', fontFamily: FONT },
+  rowValue: { color: C.muted, fontSize: 13, fontFamily: FONT, marginLeft: 'auto', marginRight: 6 },
 
-  chip: { backgroundColor: C.panel, borderRadius: 8, borderWidth: 1, borderColor: C.border, paddingVertical: 9, paddingHorizontal: 14 },
+  chip: { backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, minHeight: 44, paddingVertical: SPACE.sm, paddingHorizontal: SPACE.md },
+  chipActive: { backgroundColor: C.blue, borderColor: C.blue },
+  chipContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: SPACE.sm },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 
-  greeting: { color: C.white, fontSize: 19, fontWeight: '600' },
-  search: { backgroundColor: C.panel, borderRadius: 10, padding: 15, marginTop: 16, borderWidth: 1, borderColor: C.border },
-  hero: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#5A3BC4', borderRadius: 14, padding: 16, marginTop: 14 },
-  heroTitle: { color: C.white, fontSize: 16, fontWeight: '700' },
-  heroSub: { color: '#DDD6FF', fontSize: 12, marginTop: 3 },
-  heroBtn: { backgroundColor: C.white, alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: 16, paddingVertical: 6, marginTop: 10 },
-  heroBtnText: { color: C.blue, fontWeight: '700', fontSize: 12 },
-  tileRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  tile: { flex: 1, backgroundColor: C.panel, borderRadius: 11, borderWidth: 1, borderColor: C.border, paddingVertical: 14, paddingHorizontal: 4, alignItems: 'center' },
-  tileLabel: { color: C.white, fontSize: 11, marginTop: 6, textAlign: 'center' },
-  comms: { backgroundColor: '#252845', borderRadius: 11, padding: 14, marginTop: 14, flexDirection: 'row', alignItems: 'center' },
+  greeting: { color: C.white, fontSize: 20, fontWeight: '600', fontFamily: FONT },
+  search: { backgroundColor: C.bg2, borderRadius: RADIUS.sm, minHeight: 48, paddingHorizontal: SPACE.md, marginTop: SPACE.lg, borderWidth: 1, borderColor: C.border, justifyContent: 'center' },
+  hero: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel2, borderRadius: RADIUS.md, borderLeftWidth: 3, borderLeftColor: C.blue, padding: SPACE.lg, marginTop: SPACE.md },
+  heroTitle: { color: C.white, fontSize: 17, fontWeight: '600', fontFamily: FONT },
+  heroSub: { color: C.muted, fontSize: 13, fontFamily: FONT, marginTop: 4 },
+  heroBtn: { backgroundColor: C.blue, alignSelf: 'flex-start', borderRadius: RADIUS.sm, minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE.lg, paddingVertical: SPACE.sm, marginTop: SPACE.md },
+  heroBtnText: { color: C.bg, fontWeight: '600', fontSize: 14, fontFamily: FONT },
+  tileRow: { flexDirection: 'row', gap: SPACE.sm, marginTop: SPACE.lg },
+  tile: { flex: 1, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, minHeight: 82, paddingVertical: SPACE.md, paddingHorizontal: SPACE.xs, alignItems: 'center', justifyContent: 'center' },
+  tileLabel: { color: C.white, fontSize: 12, fontFamily: FONT, marginTop: 6, textAlign: 'center' },
+  comms: { backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.md, flexDirection: 'row', alignItems: 'center' },
 
-  map: { height: 300, backgroundColor: '#161B34', borderRadius: 14, marginTop: 12, overflow: 'hidden', position: 'relative' },
-  road: { position: 'absolute', backgroundColor: '#2B3553' },
-  route: { position: 'absolute', height: 8, backgroundColor: '#493CFF', borderRadius: 4 },
-  pin: { position: 'absolute', fontSize: 20 },
-  userDot: { position: 'absolute', bottom: 40, left: '44%', width: 46, height: 46, borderRadius: 23, backgroundColor: C.blue, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: '#B7BCFF' },
+  map: { height: 300, backgroundColor: C.bg2, borderRadius: RADIUS.md, marginTop: SPACE.md, overflow: 'hidden', position: 'relative' },
+  road: { position: 'absolute', backgroundColor: C.panel2 },
+  route: { position: 'absolute', height: 6, backgroundColor: C.blue, borderRadius: 3 },
+  pin: { position: 'absolute' },
+  userDot: { position: 'absolute', bottom: 40, left: '44%', width: 46, height: 46, borderRadius: 23, backgroundColor: C.blue, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: C.white },
 
   navigationScreen: { flex: 1, paddingTop: 12 },
   navigationMapContainer: { flex: 1, position: 'relative' },
-  navigationSheet: { position: 'absolute', left: 12, right: 12, bottom: 16, backgroundColor: C.bg2, borderRadius: 24, borderWidth: 1, borderColor: C.border, overflow: 'hidden', zIndex: 20, elevation: 20 },
-  navigationSheetDragArea: { height: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: C.border },
-  navigationSheetPeekDragArea: { height: 18, borderBottomWidth: 0 },
-  navigationSheetGrabber: { position: 'absolute', top: 8, alignSelf: 'center', width: 38, height: 4, borderRadius: 2, backgroundColor: '#737A98' },
-  navigationPeekContent: { flex: 1, paddingHorizontal: 8, paddingBottom: 2 },
-  navigationPeekInfoRow: { minHeight: 62, position: 'relative', flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  navigationPeekMetrics: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 66 },
-  navigationPeekHome: { position: 'absolute', left: 10, zIndex: 1, width: 54, height: 54, borderRadius: 27, backgroundColor: C.panel, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
-  navigationPeekSummary: { flex: 1, alignItems: 'center', justifyContent: 'center', minWidth: 0 },
-  navigationPeekDivider: { width: 1, height: 42, backgroundColor: '#555B75', marginHorizontal: 2 },
+  navigationSheet: { position: 'absolute', left: SPACE.md, right: SPACE.md, bottom: SPACE.lg, backgroundColor: 'rgba(10,14,18,0.96)', borderRadius: 38, borderWidth: 2, borderColor: '#3A4148', overflow: 'hidden', zIndex: 20, elevation: ELEVATION.low },
+  navigationSheetDragArea: { height: 25, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  navigationSheetPeekDragArea: { height: 8 },
+  navigationSheetGrabber: { position: 'absolute', top: 9, alignSelf: 'center', width: 42, height: 4, borderRadius: 2, backgroundColor: '#A8ADB4' },
+  navigationPeekContent: { flex: 1, paddingHorizontal: 12, paddingBottom: 6 },
+  navigationPeekInfoRow: { minHeight: 68, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  navigationPeekHome: { width: 54, height: 54, flexShrink: 0, borderRadius: 27, backgroundColor: 'rgba(255,255,255,0.04)', borderWidth: 1.5, borderColor: '#454C53', alignItems: 'center', justifyContent: 'center' },
+  navigationPeekSummary: { flex: 1, alignItems: 'flex-start', justifyContent: 'center', minWidth: 0, gap: 3 },
+  navigationPeekDivider: { width: 1, height: 46, backgroundColor: '#60666C', flexShrink: 0 },
   navigationPeekDuration: { color: C.green, fontSize: 14, fontWeight: '700' },
-  navigationPeekArrival: { color: C.white, fontSize: 12, fontWeight: '600' },
-  navigationPeekSubtitle: { color: C.muted, fontSize: 9, marginTop: 1 },
-  navigationPeekExit: { position: 'absolute', right: 10, zIndex: 1, width: 58, height: 40, borderRadius: 9, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center' },
-  navigationPeekExitContent: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  navigationPeekExitText: { color: C.white, fontSize: 11, fontWeight: '700' },
-  navigationPeekActions: { flexDirection: 'row', alignItems: 'stretch', gap: 6, borderTopWidth: 1, borderTopColor: C.border, paddingTop: 7 },
-  navigationPeekAction: { flex: 1, minWidth: 0, minHeight: 68, alignItems: 'center', justifyContent: 'center', gap: 4, backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, paddingHorizontal: 2 },
-  navigationPeekActionIcon: { color: C.blueLight, fontSize: 20 },
-  navigationPeekActionLabel: { color: C.muted, fontSize: 9, fontWeight: '600', textAlign: 'center' },
+  navigationPeekArrivalRow: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%' },
+  navigationPeekArrival: { color: C.white, fontSize: 12, fontWeight: '600', flexShrink: 1 },
+  navigationPeekSubtitle: { color: '#B4B8BD', fontSize: 11, marginTop: 1 },
+  navigationPeekExit: { minWidth: 76, minHeight: 46, flexShrink: 0, borderRadius: 25, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
+  navigationPeekExitContent: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  navigationPeekExitText: { color: C.bg, fontSize: 13, fontWeight: '700', fontFamily: FONT },
+  navigationPeekActions: { flexDirection: 'row', alignItems: 'stretch', gap: 8, borderTopWidth: 1, borderTopColor: '#444B51', paddingTop: 7, marginTop: 2 },
+  navigationPeekAction: { flex: 1, minWidth: 0, minHeight: 66, alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: 'rgba(255,255,255,0.025)', borderRadius: 17, borderWidth: 1.5, borderColor: '#41484F', paddingHorizontal: 3 },
+  navigationPeekVehicleIcon: { color: C.blue, fontSize: 22 },
+  navigationPeekActionLabel: { color: '#B4B8BD', fontSize: 11, fontWeight: '500', fontFamily: FONT, textAlign: 'center' },
 
   addBtn: { alignItems: 'center', backgroundColor: C.panel, borderRadius: 9, borderWidth: 1, borderColor: C.border, padding: 13, marginTop: 10 },
   vehicleRow: { flexDirection: 'row', gap: 8 },
   vehicle: { flex: 1, alignItems: 'center', backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, paddingVertical: 10 },
 
-  sosOuter: { alignSelf: 'center', width: 230, height: 230, borderRadius: 115, backgroundColor: 'rgba(235,60,67,0.15)', alignItems: 'center', justifyContent: 'center', marginTop: 10 },
-  sosInner: { width: 180, height: 180, borderRadius: 90, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', borderWidth: 12, borderColor: '#7A2A3C' },
+  sosOuter: { alignSelf: 'center', width: 230, height: 230, borderRadius: 115, backgroundColor: C.redDark, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
+  sosInner: { width: 180, height: 180, borderRadius: 90, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', borderWidth: 8, borderColor: C.redDark },
   sosText: { color: C.white, fontWeight: '800', fontSize: 40 },
   sosSlideSection: { marginTop: 16 },
   sosSlideTrack: { height: 58, width: '100%', marginTop: 10, borderRadius: 29, borderWidth: 1, borderColor: C.border, backgroundColor: C.panel2, overflow: 'hidden', justifyContent: 'center' },
-  sosSlideFill: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 28, backgroundColor: C.red },
+  sosSlideFill: { position: 'absolute', top: 0, bottom: 0, left: 0, borderRadius: 28, backgroundColor: C.redDark },
   sosSlideLabel: { color: C.white, fontSize: 13, fontWeight: '700', textAlign: 'center' },
-  sosSlideThumb: { position: 'absolute', left: 0, top: 0, width: 56, height: 56, borderRadius: 28, borderWidth: 2, borderColor: '#C6C9FF', backgroundColor: C.blueLight, alignItems: 'center', justifyContent: 'center' },
-  sosSlideThumbConfirmed: { backgroundColor: C.green, borderColor: '#B3FFE1' },
-  sosSlideThumbText: { color: C.white, fontSize: 34, lineHeight: 38, fontWeight: '700' },
+  sosSlideThumb: { position: 'absolute', left: 0, top: 0, width: 56, height: 56, borderRadius: 28, borderWidth: 1, borderColor: C.white, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center' },
+  sosSlideThumbConfirmed: { backgroundColor: C.green, borderColor: C.white },
 
-  catGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 14, rowGap: 14 },
-  cat: { width: '25%', alignItems: 'center' },
-  place: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel, borderRadius: 11, borderWidth: 1, borderColor: C.border, padding: 12, marginTop: 10 },
+  catGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: SPACE.md, rowGap: SPACE.md },
+  cat: { width: '25%', minHeight: 56, alignItems: 'center', justifyContent: 'center', gap: SPACE.xs },
+  place: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.md },
+  rating: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs },
+  ratingText: { color: C.yellow, fontSize: TYPE.bodySmall, fontFamily: FONT },
+  voteCount: { flexDirection: 'row', alignItems: 'center', gap: SPACE.xs },
+  voteText: { color: C.red, fontSize: TYPE.bodySmall, fontFamily: FONT },
 
   progressTrack: { height: 6, backgroundColor: C.border, borderRadius: 3, marginTop: 10, overflow: 'hidden' },
   progressFill: { height: 6, backgroundColor: C.blue, borderRadius: 3 },
@@ -3784,46 +4549,55 @@ const s = StyleSheet.create({
   tabs: { flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: C.border },
   tabBtn: { paddingVertical: 12, paddingHorizontal: 8, borderBottomWidth: 2, borderBottomColor: 'transparent' },
 
-  avatar: { width: 144, height: 144, borderRadius: 72, backgroundColor: C.blue, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: '#4B4F6D', overflow: 'hidden' },
+  avatar: { width: 128, height: 128, borderRadius: 64, backgroundColor: C.panel2, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border, overflow: 'hidden' },
   avatarImage: { width: '100%', height: '100%' },
   avatarText: { color: C.white, fontSize: 36, fontWeight: '700' },
-  profilePhotoAction: { color: C.blueLight, fontSize: 12, fontWeight: '700', marginTop: 8 },
+  profilePhotoAction: { color: C.blue, fontSize: 14, fontWeight: '500', fontFamily: FONT, marginTop: 8 },
+  profilePhotoPreviewBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.94)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  profilePhotoPreviewImage: { width: '100%', height: '80%' },
+  profilePhotoPreviewClose: { position: 'absolute', top: 48, left: 20, zIndex: 1, width: 44, height: 44, borderRadius: 22, backgroundColor: C.bg2, alignItems: 'center', justifyContent: 'center' },
+  profilePhotoPreviewEdit: { position: 'absolute', top: 48, right: 20, zIndex: 1, minWidth: 64, height: 44, borderRadius: 22, backgroundColor: C.bg2, alignItems: 'center', justifyContent: 'center', paddingHorizontal: SPACE.md },
+  profilePhotoPreviewEditText: { color: C.white, fontSize: TYPE.bodySmall, fontWeight: '600', fontFamily: FONT },
 
-  countOuter: { width: 230, height: 230, borderRadius: 115, backgroundColor: 'rgba(170,46,49,0.12)', alignItems: 'center', justifyContent: 'center', marginVertical: 30 },
-  countInner: { width: 170, height: 170, borderRadius: 85, borderWidth: 1, borderColor: '#8A323E', alignItems: 'center', justifyContent: 'center', backgroundColor: '#2A1822' },
+  countOuter: { width: 230, height: 230, borderRadius: 115, backgroundColor: C.redDark, alignItems: 'center', justifyContent: 'center', marginVertical: 30 },
+  countInner: { width: 170, height: 170, borderRadius: 85, borderWidth: 1, borderColor: C.red, alignItems: 'center', justifyContent: 'center', backgroundColor: C.bg2 },
   countText: { color: C.red, fontSize: 60, fontWeight: '500' },
 
-  report: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel, borderRadius: 11, borderWidth: 1, borderColor: C.border, padding: 14, marginTop: 10 },
+  report: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.md },
   vehicleModalBackdrop: { flex: 1, backgroundColor: 'rgba(4,7,20,0.82)', justifyContent: 'center', padding: 20 },
-  vehicleModal: { backgroundColor: C.bg2, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 16 },
-  navigationVehicleOption: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.panel, borderRadius: 9, borderWidth: 1, borderColor: C.border, padding: 12, marginTop: 10 },
+  vehicleModal: { backgroundColor: C.bg2, borderRadius: RADIUS.md, borderWidth: 1, borderColor: C.border, padding: SPACE.lg },
+  migrationOption: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 48, paddingHorizontal: SPACE.md, marginTop: SPACE.sm, borderWidth: 1, borderColor: C.border, borderRadius: RADIUS.sm, backgroundColor: C.panel },
+  migrationCheckbox: { width: 22, height: 22, borderWidth: 1, borderColor: C.muted, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  migrationCheckboxSelected: { backgroundColor: C.blue, borderColor: C.blue },
+  migrationCheckboxText: { color: C.white, fontSize: 16, fontWeight: '700' },
+  navigationVehicleOption: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, minHeight: 48, padding: SPACE.md, marginTop: SPACE.md },
   navigationVehicleOptionActive: { borderColor: C.blueLight, backgroundColor: C.panel2 },
-  navigationVehicleIcon: { fontSize: 24, width: 34, textAlign: 'center' },
-  navigationVehicleSelected: { color: C.green, fontSize: 18, fontWeight: '700', marginLeft: 'auto' },
-  savedPlaceOption: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: C.panel, borderRadius: 9, borderWidth: 1, borderColor: C.border, padding: 12, marginTop: 10 },
-  contactCard: { backgroundColor: C.panel, borderRadius: 10, borderWidth: 1, borderColor: C.border, padding: 12, marginTop: 8 },
+  navigationVehicleIcon: { width: 34, alignItems: 'center' },
+  savedPlaceOption: { flexDirection: 'row', alignItems: 'center', gap: SPACE.sm, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, minHeight: 48, padding: SPACE.md, marginTop: SPACE.md },
+  contactCard: { backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.sm },
   reportModalBackdrop: { flex: 1, backgroundColor: 'rgba(4,7,20,0.82)', justifyContent: 'center', padding: 18 },
   reportModal: { flexGrow: 0, maxHeight: '90%', backgroundColor: C.bg2, borderRadius: 12, borderWidth: 1, borderColor: C.border },
   reportModalContent: { padding: 16 },
   reportTypeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10, marginBottom: 12 },
-  reportTypeChip: { width: '48%', backgroundColor: C.panel, borderRadius: 8, borderWidth: 1, borderColor: C.border, paddingVertical: 10, alignItems: 'center' },
+  reportTypeChip: { width: '48%', minHeight: 44, backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.sm, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: SPACE.sm },
   reportPhoto: { width: '100%', height: 180, borderRadius: 10, marginBottom: 8, backgroundColor: C.panel },
   reportDescription: { minHeight: 72, marginVertical: 12, borderRadius: 9, borderWidth: 1, borderColor: C.border, backgroundColor: C.panel, color: C.white, padding: 12, textAlignVertical: 'top' },
-  fab: { alignSelf: 'flex-end', backgroundColor: '#6B44DB', borderRadius: 24, paddingHorizontal: 20, paddingVertical: 12, marginTop: 16 },
+  fab: { alignSelf: 'flex-end', backgroundColor: C.blue, borderRadius: 24, minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE.lg, paddingVertical: SPACE.sm, marginTop: SPACE.lg },
 
   segment: { flexDirection: 'row', backgroundColor: C.bg2, borderRadius: 8, marginTop: 10, padding: 3 },
   seg: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 6 },
   skip: { backgroundColor: C.panel, borderRadius: 9, borderWidth: 1, borderColor: C.border, paddingHorizontal: 18, justifyContent: 'center' },
 
-  sosFab: { position: 'absolute', right: 18, bottom: 84, width: 58, height: 58, borderRadius: 29, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#FF8A8A', elevation: 8, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 5, shadowOffset: { width: 0, height: 3 } },
-  sosFabText: { color: C.white, fontSize: 14, fontWeight: '800' },
-  bottomNav: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 72, backgroundColor: C.bg2, borderTopWidth: 1, borderTopColor: '#282D49', flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10 },
-  navItem: { flexBasis: 0, minWidth: 0, height: 44 },
-  navPressable: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: 24, paddingHorizontal: 4 },
-  navPressableActive: { backgroundColor: C.blue, paddingHorizontal: 10 },
-  navLabel: { color: C.white, fontSize: 11, fontWeight: '600', overflow: 'hidden' },
+  sosFab: { position: 'absolute', right: 18, bottom: 84, width: 58, height: 58, borderRadius: 29, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.white },
+  sosFabText: { color: C.bg, fontSize: 14, fontWeight: '800' },
+  bottomNav: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 72, backgroundColor: C.bg2, borderTopWidth: 1, borderTopColor: C.border, flexDirection: 'row', alignItems: 'center', gap: SPACE.xs, paddingHorizontal: SPACE.sm },
+  navItem: { flexBasis: 0, minWidth: 0, height: 48 },
+  navPressable: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: 24, paddingHorizontal: SPACE.xs },
+  navPressableActive: { backgroundColor: C.panel2, paddingHorizontal: 10 },
+  navLabel: { color: C.white, fontSize: 12, fontWeight: '500', fontFamily: FONT, overflow: 'hidden' },
   navLabelActive: { marginLeft: 6 },
 });
+let s = createStyles();
 
 function MapMock(props: {
   variant?: 1 | 2;
@@ -3833,6 +4607,7 @@ function MapMock(props: {
   initialCenter?: { lat: number; lng: number };
   destination?: { lat: number; lng: number } | null;
   nearbyPlaces?: NearbyPlace[];
+  vehicleType?: 'bike' | 'car' | 'ev' | 'bus';
   onDestinationChange?: (point: { lat: number; lng: number }, name?: string) => void;
   onRouteSummary?: (summary: RouteSummary | null) => void;
 }) {
@@ -3840,12 +4615,14 @@ function MapMock(props: {
     <LiveMap
       apiUrl={API_URL}
       style={{ flex: 1 }}
+      dark={C.bg === '#000000'}
       showRoutePanel
       routePanelBottomInset={props.routePanelBottomInset}
       mapControlsBottomInset={props.mapControlsBottomInset}
       initialCenter={props.initialCenter}
       destination={props.destination}
       nearbyPlaces={props.nearbyPlaces}
+      vehicleType={props.vehicleType}
       onDestinationChange={props.onDestinationChange}
       onRouteSummary={props.onRouteSummary}
     />

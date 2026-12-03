@@ -444,3 +444,10 @@ flowchart TD
 - Multilingual advisory: Kannada, Hindi, Tamil, Telugu
 - Integration with NDMA, state disaster authorities and traffic control
 - Standardised benchmarks for end-to-end response time and route safety
+
+## Recent UI updates
+
+- Added a restrained entrance animation to the navigation speed indicator: it fades and settles into place when a destination route becomes active.
+- GPS speed readings transition with a subtle cross-fade so updates are easy to follow without distracting from the map.
+- Profile details, profile images, vehicle numbers, emergency contacts, medical emergency details, saved places, and saved routes are associated with the signed-in account and available after signing in on another device. Existing device-local profile photos, emergency contacts, vehicle details, and saved places are imported only after the signed-in user explicitly selects categories and confirms.
+- Account profile, migration, and saved-route APIs require an expiring bearer session issued at sign-in. Apply backend migrations `0005_account_profile_sync` and `0006_explicit_profile_migrations` when deploying the updated API. Migration confirmations are tracked per account, device, and category to make retries idempotent.

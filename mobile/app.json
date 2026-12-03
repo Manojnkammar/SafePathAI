@@ -1,3 +1,4 @@
+
 {
   "expo": {
     "name": "SafePath AI",
@@ -9,28 +10,63 @@
       "android",
       "web"
     ],
+    "icon": "./assets/icon.png",
+    "web": {
+      "favicon": "./assets/icon.png"
+    },
     "android": {
       "package": "com.safepathai.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#081426"
+      },
       "softwareKeyboardLayoutMode": "pan",
-      "usesCleartextTraffic": true,
       "permissions": [
-        "INTERNET",
-        "SEND_SMS",
-        "CAMERA",
-        "READ_MEDIA_IMAGES",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "android.permission.INTERNET",
+        "android.permission.SEND_SMS",
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ]
     },
     "updates": {
       "enabled": false,
       "fallbackToCacheTimeout": 0
     },
-    "entryPoint": "./App.tsx",
+
     "plugins": [
       "expo-asset",
-      ["expo-image-picker", { "cameraPermission": "SafePath AI uses the camera to capture road hazard reports." }],
-      ["expo-location", { "locationAlwaysAndWhenInUsePermission": "SafePath AI uses your location to place hazard reports and calculate routes." }]
-    ]
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "SafePath AI uses the camera to capture road hazard reports."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "SafePath AI uses your location to place hazard reports and calculate routes."
+        }
+      ],
+      "expo-audio",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "7274e1e2-6438-4d47-a0c2-d24eee464f44"
+      }
+    }
   }
 }

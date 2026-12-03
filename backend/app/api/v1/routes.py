@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import get_current_user
 from app.db.base import get_session
-from app.db.models import SavedRoute
+from app.db.models import SavedRoute, User
 from app.schemas import PlaceSuggestion, RouteRequest, RouteResponse, TripPlanRequest, TripPlanResponse
 from app.schemas_app import SavedRouteCreate, SavedRouteOut
 from app.services.fusion import active_hazards
@@ -44,6 +45,39 @@ NEARBY_SEARCH_TERMS = {
     "police": "police station",
     "atm": "ATM",
 }
+
+
+def rank_nearby_places(places: list[dict[str, object]]) -> list[dict[str, object]]:
+    within_radius = [
+        place
+        for place in places
+        if isinstance(place.get("name"), str)
+        and isinstance(place.get("distance_m"), (int, float))
+        and 0 <= place["distance_m"] <= 5000
+    ]
+    return sorted(
+        within_radius,
+        key=lambda place: (float(place["distance_m"]), str(place["name"]).casefold()),
+    )[:50]
+
+
+def restaurant_diet_type(tags: dict[str, object]) -> str | None:
+    vegetarian_values = {
+        str(tags.get(key, "")).strip().casefold()
+        for key in ("diet:vegetarian", "vegetarian")
+        if tags.get(key) is not None
+    }
+    exclusively_vegetarian = vegetarian_values.intersection({"only"})
+    cuisine = {
+        item.strip().casefold()
+        for item in str(tags.get("cuisine", "")).split(";")
+    }
+    vegan_only = str(tags.get("diet:vegan", "")).strip().casefold() == "only"
+    if (exclusively_vegetarian or vegan_only or cuisine.intersection({"vegetarian", "vegan"})) and "no" not in vegetarian_values:
+        return "Veg"
+    if "no" in vegetarian_values and not exclusively_vegetarian and not vegan_only:
+        return "Non-Veg"
+    return None
 
 
 @router.get("/nearby")
@@ -99,6 +133,7 @@ async def nearby_places(
                 "lng": float(point_lng),
                 "distance_m": round(distance_m),
                 "category": category,
+                **({"diet_type": restaurant_diet_type(tags)} if category == "restaurant" else {}),
             })
 
     if not places:
@@ -118,6 +153,7 @@ async def nearby_places(
                         "viewbox": viewbox,
                         "bounded": 1,
                         "countrycodes": "in",
+                        **({"extratags": 1} if category == "restaurant" else {}),
                     },
                 )
                 response.raise_for_status()
@@ -143,6 +179,9 @@ async def nearby_places(
                         "lng": point_lng,
                         "distance_m": round(distance_m),
                         "category": category,
+                        **({
+                            "diet_type": restaurant_diet_type(result.get("extratags", {}))
+                        } if category == "restaurant" and isinstance(result.get("extratags", {}), dict) else {}),
                     })
         except (httpx.HTTPError, ValueError) as error:
             if last_error is None:
@@ -151,8 +190,7 @@ async def nearby_places(
     if not places and last_error is not None:
         raise HTTPException(502, "Nearby services are temporarily unavailable.") from last_error
 
-    places.sort(key=lambda place: (place["distance_m"], place["name"].casefold()))
-    return places[:50]
+    return rank_nearby_places(places)
 
 
 @router.get("/places/search", response_model=list[PlaceSuggestion])
@@ -190,8 +228,14 @@ async def safe_routes(body: RouteRequest, session: AsyncSession = Depends(get_se
 
 
 @router.post("", response_model=SavedRouteOut, status_code=201)
-async def save_route(body: SavedRouteCreate, session: AsyncSession = Depends(get_session)):
+async def save_route(
+    body: SavedRouteCreate,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
     """Saves a trip from the planner screen."""
+    if body.user_id != user.id:
+        raise HTTPException(status_code=403, detail="A route can only be saved to the signed-in account.")
     row = SavedRoute(**body.model_dump())
     session.add(row)
     await session.commit()
@@ -200,6 +244,9 @@ async def save_route(body: SavedRouteCreate, session: AsyncSession = Depends(get
 
 
 @router.get("", response_model=list[SavedRouteOut])
-async def list_saved_routes(user_id: str, session: AsyncSession = Depends(get_session)):
-    q = select(SavedRoute).where(SavedRoute.user_id == user_id).order_by(SavedRoute.id.desc())
+async def list_saved_routes(
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    q = select(SavedRoute).where(SavedRoute.user_id == user.id).order_by(SavedRoute.id.desc())
     return list(await session.scalars(q))
