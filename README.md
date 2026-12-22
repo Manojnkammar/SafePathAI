@@ -196,8 +196,8 @@ flowchart TD
 ### 3.3 Step by step
 
 1. **Open the app.** The map loads with live hazard overlays from Firebase.
-2. **Monitor continuously.** The on-device TFLite model analyses camera frames and sensor data (GPS, accelerometer, barometer) for incident signatures.
-3. **Trigger.** A high-confidence detection or a manual SOS tap sends a structured alert to FastAPI.
+2. **Monitor during navigation.** When enabled in Settings, an Android route in the foreground uses a motion-and-GPS heuristic to look for a strong impact, rapid device rotation, and a sharp GPS speed drop. This prototype is not a validated crash classifier and does not monitor in the background.
+3. **Confirm and trigger.** A matching signal opens the existing 10-second countdown. If it is not cancelled, the app starts the SOS flow using the current GPS location; manual SOS remains available.
 4. **Dispatch.** The backend finds the nearest relevant services and forwards location and incident context.
 5. **Reroute.** The Safe Route Engine queries the hazard-weighted graph and returns ranked safe alternatives.
 6. **Advise.** The AI Advisory Module builds a situation-grounded prompt and calls GPT-4o.
@@ -225,18 +225,17 @@ flowchart TD
 
 ### 4.1 Module 1: Incident Detection
 
-Takes camera frames and sensor streams and produces a classified incident with confidence and severity. It runs in two stages so the phone can work offline while the cloud adds precision.
+The current mobile accident-detection prototype runs only during foreground navigation. It combines accelerometer impact, gyroscope rotation, and GPS speed-drop signals; a match opens a 10-second cancellation countdown before the SOS flow. This threshold-based heuristic has not been validated for real-world crash detection and must not be treated as a certified safety system.
 
 ```mermaid
 flowchart LR
-    CAM["Camera frames"] --> S1
-    SEN["GPS + accelerometer + barometer"] --> S1
-    S1["Stage 1<br/>MobileNetV3 on TFLite<br/>frame-level scene classifier"] -->|"flagged frames"| S2
-    S1 -->|"nothing flagged"| X(["Discard"])
-    S2["Stage 2<br/>EfficientDet in cloud<br/>localisation + multi-class"] --> LBL["Label:<br/>class + confidence + severity"]
-    LBL --> G{"Above threshold?"}
-    G -->|Yes| OUT["Forward to SOS Dispatch<br/>and Safe Route Engine"]
-    G -->|No| X
+    ACC["Accelerometer impact"] --> G{"Impact + rotation<br/>and GPS speed drop?"}
+    GYRO["Gyroscope rotation"] --> G
+    GPS["GPS speed before and after"] --> G
+    G -->|No| MON["Continue foreground monitoring<br/>during active navigation"]
+    G -->|Yes| COUNT["10-second cancel countdown"]
+    COUNT -->|Cancelled| MON
+    COUNT -->|Not cancelled| SOS["Start SOS flow<br/>with current location"]
 ```
 
 ### 4.2 Module 2: SOS Dispatch
@@ -403,7 +402,7 @@ flowchart TD
 ### 7.3 Hardware
 
 - Development machine: 16 GB RAM, hexa-core CPU, 100 GB free storage
-- Phone: Android 10+ or iOS 14+ with GPS, camera and accelerometer (GPS only for minimal SOS)
+- Phone: Android with GPS, accelerometer and gyroscope for the foreground-navigation accident-detection prototype; current location is required for SOS.
 - Network: 4G/LTE in production, graceful degradation to 3G
 - Server: cloud host with Python 3.10+ and GPU access for model serving
 

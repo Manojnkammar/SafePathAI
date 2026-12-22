@@ -258,8 +258,9 @@ let nextTripStopId = 0;
 const expoHost = Constants.expoConfig?.hostUri?.split(':')[0];
 const developmentHost = expoHost && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(expoHost)
   ? expoHost
-  : Platform.OS === 'android' ? '10.177.217.33' : 'localhost';
-const API_URL = process.env.EXPO_PUBLIC_API_URL ?? `http://${developmentHost}:8000/api/v1`;
+  : Platform.OS === 'android' ? '10.206.248.33' : 'localhost';
+const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL?.replace(/\s/g, '');
+const API_URL = configuredApiUrl || `http://${developmentHost}:8000/api/v1`;
 const SAVED_BLE_PEERS_KEY = 'safepath-nearby-bluetooth-peers';
 const SAVED_PLACES_KEY = 'safepath-saved-places';
 const PROFILE_PHOTO_KEY = 'safepath-profile-photo';
@@ -268,6 +269,7 @@ const VEHICLE_NUMBER_KEY = 'safepath-vehicle-number';
 const EMERGENCY_CONTACTS_KEY = 'safepath-emergency-contacts';
 const PROFILE_MIGRATION_DEVICE_ID_KEY = 'safepath-profile-migration-device-id';
 const AUTH_SESSION_KEY = 'safepath-auth-session';
+const AUTO_ACCIDENT_DETECTION_KEY = 'safepath-auto-accident-detection';
 const MAX_SAVED_BLE_PEERS = 5;
 let apiAccessToken: string | null = null;
 let profileMigrationDeviceIdPromise: Promise<string> | null = null;
@@ -1265,6 +1267,11 @@ export default function App() {
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [darkMode, setDarkMode] = useState<ThemeMode>('System');
   const [, setThemeRevision] = useState(0);
+  const [autoAccidentDetectionEnabled, setAutoAccidentDetectionEnabled] = useState(true);
+  const [autoAccidentDetectionPreferenceLoaded, setAutoAccidentDetectionPreferenceLoaded] = useState(false);
+  const [autoAccidentDetectionSaving, setAutoAccidentDetectionSaving] = useState(false);
+  const [disableAccidentDetectionWarningOpen, setDisableAccidentDetectionWarningOpen] = useState(false);
+  const [disableAccidentDetectionSeconds, setDisableAccidentDetectionSeconds] = useState(5);
   const [shareInfo, setShareInfo] = useState(true);
   const [bloodGroup, setBloodGroup] = useState('');
   const [notes, setNotes] = useState('');
@@ -1272,6 +1279,10 @@ export default function App() {
   const [dl, setDl] = useState(45);
   const [routeSummary, setRouteSummary] = useState<RouteSummary | null>(null);
   const [sharedLocation, setSharedLocation] = useState<{ lat: number; lng: number; name: string } | null>(null);
+  const [sharedRouteOrigin, setSharedRouteOrigin] = useState<TripPlace | null>(null);
+  const [sharedRouteMode, setSharedRouteMode] = useState<'drive' | 'preview' | null>(null);
+  const [savedRouteOpeningId, setSavedRouteOpeningId] = useState<number | null>(null);
+  const [savedRouteDeletingId, setSavedRouteDeletingId] = useState<number | null>(null);
   const [navigationMapSession, setNavigationMapSession] = useState(0);
   const [sosLocation, setSosLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [nearbyPlaces, setNearbyPlaces] = useState<NearbyPlace[]>([]);
@@ -1291,6 +1302,30 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(AUTO_ACCIDENT_DETECTION_KEY)
+      .then((savedSetting) => {
+        if (!active) return;
+        if (savedSetting === 'true' || savedSetting === 'false') {
+          setAutoAccidentDetectionEnabled(savedSetting === 'true');
+        }
+        setAutoAccidentDetectionPreferenceLoaded(true);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setAutoAccidentDetectionEnabled(false);
+        setAutoAccidentDetectionPreferenceLoaded(true);
+        Alert.alert(
+          'Accident detection setting unavailable',
+          error instanceof Error ? error.message : 'Could not load the saved setting. Automatic detection is off.',
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     applyColorScheme(darkMode, systemColorScheme === 'dark');
     s = createStyles();
     refreshLiveMapStyles();
@@ -1303,6 +1338,52 @@ export default function App() {
       Alert.alert('Appearance setting could not be saved', error instanceof Error ? error.message : 'Please try again.');
     });
   }, []);
+
+  const saveAutoAccidentDetectionSetting = useCallback(async (enabled: boolean) => {
+    setAutoAccidentDetectionSaving(true);
+    try {
+      await AsyncStorage.setItem(AUTO_ACCIDENT_DETECTION_KEY, String(enabled));
+      setAutoAccidentDetectionEnabled(enabled);
+    } catch (error) {
+      Alert.alert(
+        'Accident detection setting could not be saved',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    } finally {
+      setAutoAccidentDetectionSaving(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!disableAccidentDetectionWarningOpen) return;
+
+    setDisableAccidentDetectionSeconds(5);
+    const countdownTimer = setInterval(() => {
+      setDisableAccidentDetectionSeconds((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    const turnOffTimer = setTimeout(() => {
+      setDisableAccidentDetectionWarningOpen(false);
+      void saveAutoAccidentDetectionSetting(false);
+    }, 5000);
+
+    return () => {
+      clearInterval(countdownTimer);
+      clearTimeout(turnOffTimer);
+    };
+  }, [disableAccidentDetectionWarningOpen, saveAutoAccidentDetectionSetting]);
+
+  function requestAutoAccidentDetectionChange(enabled: boolean) {
+    if (!enabled) {
+      setDisableAccidentDetectionWarningOpen(true);
+      return;
+    }
+    void saveAutoAccidentDetectionSetting(true);
+  }
+
+  function confirmDisableAutoAccidentDetection() {
+    setDisableAccidentDetectionWarningOpen(false);
+    void saveAutoAccidentDetectionSetting(false);
+  }
 
   function applyAccountProfile(profile: AccountProfile, accountUserId: string) {
     setUser((current) => current?.id === accountUserId
@@ -1550,6 +1631,11 @@ export default function App() {
   const go = useCallback((next: Screen) => setStack((st) => [...st, next]), []);
   const back = useCallback(() => setStack((st) => (st.length > 1 ? st.slice(0, -1) : st)), []);
   const tab = useCallback((next: Screen) => setStack(['home'].concat(next === 'home' ? [] : [next]) as Screen[]), []);
+  const openAccidentCountdown = useCallback(() => {
+    setStack((current) => current[current.length - 1] === 'accident'
+      ? current
+      : [...current, 'accident']);
+  }, []);
 
   const moveTripStop = useCallback((from: number, to: number) => {
     setTripStops((current) => {
@@ -2250,6 +2336,8 @@ export default function App() {
 
   function openSavedPlace(place: SavedPlace) {
     setSharedLocation(place);
+    setSharedRouteOrigin(null);
+    setSharedRouteMode('drive');
     setSavedPlacesPickerOpen(false);
     go('navigate');
   }
@@ -2548,6 +2636,108 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function openSavedRouteOnMap(route: SavedRoute, mode: 'drive' | 'preview') {
+    if (savedRouteOpeningId !== null) return;
+    setSavedRouteOpeningId(route.id);
+    try {
+      const destinationMatches = await api<TripPlace[]>(
+        `/routes/places/search?q=${encodeURIComponent(route.destination_name)}`,
+      );
+      const destination = destinationMatches[0];
+      if (!destination) {
+        throw new Error(`Could not find the saved destination "${route.destination_name}".`);
+      }
+
+      let origin: TripPlace;
+      if (mode === 'preview') {
+        const originMatches = await api<TripPlace[]>(
+          `/routes/places/search?q=${encodeURIComponent(route.origin_name)}`,
+        );
+        const savedOrigin = originMatches[0];
+        if (!savedOrigin) {
+          throw new Error(`Could not find the saved starting point "${route.origin_name}".`);
+        }
+        origin = savedOrigin;
+      } else {
+        const permission = await withTimeout(
+          Location.requestForegroundPermissionsAsync(),
+          15000,
+          'Location permission request timed out.',
+        );
+        if (permission.status !== 'granted') {
+          throw new Error('Allow location access to drive to the saved destination.');
+        }
+        const position = await withTimeout(
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.BestForNavigation }),
+          15000,
+          'Could not determine your current location.',
+        );
+        origin = {
+          name: 'Current location',
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        };
+      }
+
+      setSharedLocation(destination);
+      setSharedRouteOrigin(origin);
+      setSharedRouteMode(mode);
+      setNavigationMapSession((session) => session + 1);
+      setStack(['home', 'navigate']);
+    } catch (error) {
+      Alert.alert(
+        'Could not open saved route',
+        error instanceof Error ? error.message : 'Please try again.',
+      );
+    } finally {
+      setSavedRouteOpeningId(null);
+    }
+  }
+
+  function askHowToOpenSavedRoute(route: SavedRoute) {
+    Alert.alert(
+      'Open saved route',
+      `${route.origin_name} → ${route.destination_name}\n\nDrive starts from your current location. Show on Map previews the saved route endpoints.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Show on Map', onPress: () => { void openSavedRouteOnMap(route, 'preview'); } },
+        { text: 'Drive', onPress: () => { void openSavedRouteOnMap(route, 'drive'); } },
+      ],
+    );
+  }
+
+  async function deleteSavedRoute(route: SavedRoute) {
+    if (!user?.id) {
+      Alert.alert('Sign in required', 'Please sign in before deleting saved routes.');
+      return;
+    }
+    if (savedRouteDeletingId !== null) return;
+    setSavedRouteDeletingId(route.id);
+    try {
+      await api<void>(`/routes/${route.id}`, { method: 'DELETE' });
+      setSavedRoutes((routes) => routes.filter((savedRoute) => savedRoute.id !== route.id));
+    } catch (error) {
+      Alert.alert('Delete failed', error instanceof Error ? error.message : 'Could not delete the saved route.');
+    } finally {
+      setSavedRouteDeletingId(null);
+    }
+  }
+
+  function askDeleteSavedRoute(route: SavedRoute) {
+    Alert.alert(
+      'Delete saved route?',
+      `This will permanently delete the route from ${route.origin_name} to ${route.destination_name}.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => { void deleteSavedRoute(route); },
+        },
+      ],
+    );
   }
 
   async function triggerSos(trigger: 'manual' | 'accident' = 'manual') {
@@ -2894,15 +3084,29 @@ export default function App() {
           key={navigationMapSession}
           variant={variant}
           hazards={variant === 2}
+          onAccidentDetected={openAccidentCountdown}
+          accidentDetectionEnabled={
+            autoAccidentDetectionPreferenceLoaded
+            && autoAccidentDetectionEnabled
+            && sharedRouteMode !== 'preview'
+          }
           routePanelBottomInset={132}
           mapControlsBottomInset={112}
-          initialCenter={sharedLocation ? { lat: sharedLocation.lat, lng: sharedLocation.lng } : undefined}
+          initialCenter={
+            sharedRouteOrigin
+              ? { lat: sharedRouteOrigin.lat, lng: sharedRouteOrigin.lng }
+              : sharedLocation
+                ? { lat: sharedLocation.lat, lng: sharedLocation.lng }
+                : undefined
+          }
+          initialOrigin={sharedRouteOrigin ?? undefined}
           destination={sharedLocation ? { lat: sharedLocation.lat, lng: sharedLocation.lng } : null}
           nearbyPlaces={nearbyPlaces}
-          onDestinationChange={(point, name) => setSharedLocation({
-            ...point,
-            name: name ?? 'Selected location',
-          })}
+          onDestinationChange={(point, name) => {
+            setSharedLocation({ ...point, name: name ?? 'Selected location' });
+            setSharedRouteOrigin(null);
+            setSharedRouteMode('drive');
+          }}
           onRouteSummary={setRouteSummary}
           vehicleType={navigationVehicle}
         />
@@ -2915,6 +3119,8 @@ export default function App() {
           onHome={() => tab('home')}
           onExit={() => {
             setSharedLocation(null);
+            setSharedRouteOrigin(null);
+            setSharedRouteMode(null);
             setNearbyPlaces([]);
             setRouteSummary(null);
             setNavigationMapSession((session) => session + 1);
@@ -3358,6 +3564,44 @@ export default function App() {
     );
   }
 
+  function renderSavedRoutes() {
+    return (
+      <>
+        <Section>Saved Routes</Section>
+        {savedRoutesLoading ? <ActivityIndicator color={C.blueLight} /> : null}
+        {!savedRoutesLoading && savedRoutes.length === 0 ? (
+          <Text style={s.muted}>No saved routes yet. Generate and save a trip to see it here.</Text>
+        ) : null}
+        {savedRoutes.map((savedRoute) => (
+          <View key={savedRoute.id} style={s.routeOption}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE.sm }}>
+              <Pressable
+                style={{ flex: 1 }}
+                onPress={() => askHowToOpenSavedRoute(savedRoute)}
+                disabled={savedRouteOpeningId !== null || savedRouteDeletingId !== null}
+                accessibilityRole="button"
+                accessibilityLabel={`Open saved route from ${savedRoute.origin_name} to ${savedRoute.destination_name}`}
+              >
+                <Text style={s.rowTitle}>{savedRoute.origin_name} → {savedRoute.destination_name}</Text>
+                <Text style={s.muted}>
+                  {savedRoute.distance_km.toFixed(1)} km · {Math.round(savedRoute.duration_minutes)} min
+                </Text>
+                {savedRouteOpeningId === savedRoute.id ? <ActivityIndicator color={C.blueLight} /> : null}
+              </Pressable>
+              <Btn
+                title={savedRouteDeletingId === savedRoute.id ? 'Deleting…' : 'Delete'}
+                danger
+                small
+                disabled={savedRouteOpeningId !== null || savedRouteDeletingId !== null}
+                onPress={() => askDeleteSavedRoute(savedRoute)}
+              />
+            </View>
+          </View>
+        ))}
+      </>
+    );
+  }
+
   function renderRoute() {
     const route = selectedTripRoute;
     const costLabel = vehicle === 'ev' ? 'Estimated Energy / Charging Cost' : 'Estimated Fuel / Cost';
@@ -3418,6 +3662,7 @@ export default function App() {
           <View style={{ flex: 1 }}><Btn title="Save Route" outline onPress={saveRoute} disabled={loading || !route} /></View>
           <View style={{ flex: 1 }}><Btn title="Download" onPress={() => go('offline')} disabled={!route} /></View>
         </View>
+        {renderSavedRoutes()}
       </>
     );
   }
@@ -3493,7 +3738,7 @@ export default function App() {
       <View style={{ alignItems: 'center' }}>
         <Text style={[s.h1, { marginTop: 20 }]}>Accident Detected</Text>
         <Text style={[s.muted, { textAlign: 'center', marginTop: 10, fontSize: 13 }]}>
-          We've detected a possible accident. Are you okay?
+          Possible accident detected. If you do not cancel, an SOS will be sent when the countdown ends.
         </Text>
         <View style={s.countOuter}>
           <View style={s.countInner}>
@@ -3744,6 +3989,20 @@ export default function App() {
               </Pressable>
             ))}
           </View>
+        </View>
+        <View style={[s.group, s.rowBetween, { padding: 14 }]}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={s.rowTitle}>Automatic accident detection</Text>
+            <Text style={s.muted}>Use motion and GPS during active navigation to start the SOS countdown.</Text>
+          </View>
+          <Switch
+            value={autoAccidentDetectionEnabled}
+            onValueChange={requestAutoAccidentDetectionChange}
+            disabled={!autoAccidentDetectionPreferenceLoaded || autoAccidentDetectionSaving}
+            accessibilityLabel="Automatic accident detection"
+            trackColor={{ true: C.green, false: C.border }}
+            thumbColor={C.white}
+          />
         </View>
         <Group>
           <Row icon="📶" title="Communication" value="Mesh, Wi-Fi Direct" onPress={() => go('comm')} />
@@ -4279,6 +4538,40 @@ export default function App() {
           </View>
         </View>
       </Modal>
+      <Modal
+        visible={disableAccidentDetectionWarningOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDisableAccidentDetectionWarningOpen(false)}
+      >
+        <View style={s.vehicleModalBackdrop}>
+          <View style={[s.vehicleModal, s.accidentDetectionWarning]}>
+            <Text style={s.rowTitle}>Turn Off Automatic Accident Detection?</Text>
+            <Text style={[s.muted, { marginTop: 8 }]}>
+              Automatic accident detection will no longer trigger the SOS countdown during active navigation.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
+              <View style={{ flex: 1 }}>
+                <Btn
+                  title="Cancel"
+                  outline
+                  onPress={() => setDisableAccidentDetectionWarningOpen(false)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Btn
+                  title={disableAccidentDetectionSeconds > 0
+                    ? `Turn Off (${disableAccidentDetectionSeconds})`
+                    : 'Turn Off'}
+                  danger
+                  disabled={disableAccidentDetectionSeconds > 0 || autoAccidentDetectionSaving}
+                  onPress={confirmDisableAutoAccidentDetection}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
       {showHeader ? (
         <View style={s.header}>
           <Pressable
@@ -4566,6 +4859,7 @@ const createStyles = () => StyleSheet.create({
   report: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.panel, borderRadius: RADIUS.sm, borderWidth: 1, borderColor: C.border, padding: SPACE.md, marginTop: SPACE.md },
   vehicleModalBackdrop: { flex: 1, backgroundColor: 'rgba(4,7,20,0.82)', justifyContent: 'center', padding: 20 },
   vehicleModal: { backgroundColor: C.bg2, borderRadius: RADIUS.md, borderWidth: 1, borderColor: C.border, padding: SPACE.lg },
+  accidentDetectionWarning: { width: '100%', maxWidth: 360, alignSelf: 'center' },
   migrationOption: { flexDirection: 'row', alignItems: 'center', gap: SPACE.md, minHeight: 48, paddingHorizontal: SPACE.md, marginTop: SPACE.sm, borderWidth: 1, borderColor: C.border, borderRadius: RADIUS.sm, backgroundColor: C.panel },
   migrationCheckbox: { width: 22, height: 22, borderWidth: 1, borderColor: C.muted, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   migrationCheckboxSelected: { backgroundColor: C.blue, borderColor: C.blue },
@@ -4602,9 +4896,12 @@ let s = createStyles();
 function MapMock(props: {
   variant?: 1 | 2;
   hazards?: boolean;
+  onAccidentDetected?: () => void;
+  accidentDetectionEnabled?: boolean;
   routePanelBottomInset?: number;
   mapControlsBottomInset?: number;
   initialCenter?: { lat: number; lng: number };
+  initialOrigin?: TripPlace;
   destination?: { lat: number; lng: number } | null;
   nearbyPlaces?: NearbyPlace[];
   vehicleType?: 'bike' | 'car' | 'ev' | 'bus';
@@ -4620,9 +4917,12 @@ function MapMock(props: {
       routePanelBottomInset={props.routePanelBottomInset}
       mapControlsBottomInset={props.mapControlsBottomInset}
       initialCenter={props.initialCenter}
+      initialOrigin={props.initialOrigin}
       destination={props.destination}
       nearbyPlaces={props.nearbyPlaces}
       vehicleType={props.vehicleType}
+      onAccidentDetected={props.onAccidentDetected}
+      accidentDetectionEnabled={props.accidentDetectionEnabled}
       onDestinationChange={props.onDestinationChange}
       onRouteSummary={props.onRouteSummary}
     />

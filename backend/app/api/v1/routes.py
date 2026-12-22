@@ -250,3 +250,18 @@ async def list_saved_routes(
 ):
     q = select(SavedRoute).where(SavedRoute.user_id == user.id).order_by(SavedRoute.id.desc())
     return list(await session.scalars(q))
+
+
+@router.delete("/{route_id}", status_code=204)
+async def delete_saved_route(
+    route_id: int,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    route = await session.get(SavedRoute, route_id)
+    if route is None:
+        raise HTTPException(status_code=404, detail="Saved route not found.")
+    if route.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the account that saved this route can delete it.")
+    await session.delete(route)
+    await session.commit()

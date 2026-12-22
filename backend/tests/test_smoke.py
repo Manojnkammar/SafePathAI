@@ -212,6 +212,11 @@ def test_account_profile_is_private_and_available_across_sessions():
         other = c.post(f"{P}/users", json=other_payload)
         assert other.status_code == 201, other.text
         other_headers = {"Authorization": f"Bearer {other.json()['access_token']}"}
+        saved_route_id = saved_route.json()["id"]
+        assert c.delete(f"{P}/routes/{saved_route_id}").status_code == 401
+        assert c.delete(f"{P}/routes/{saved_route_id}", headers=other_headers).status_code == 403
+        assert c.delete(f"{P}/routes/{saved_route_id}", headers=second_headers).status_code == 204
+        assert c.delete(f"{P}/routes/{saved_route_id}", headers=second_headers).status_code == 404
         other_profile = c.get(f"{P}/users/profile", headers=other_headers)
         assert other_profile.status_code == 200
         assert other_profile.json()["profile_photo_data"] is None

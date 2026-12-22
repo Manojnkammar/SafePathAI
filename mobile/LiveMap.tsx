@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, Navigation, Volume2, VolumeX } from 'lucide-react-native';
-import { ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, ViewStyle } from 'react-native';
+import { ActivityIndicator, Alert, Animated, AppState, Easing, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, ViewStyle } from 'react-native';
 import { useAudioPlayer } from 'expo-audio';
+import { requireOptionalNativeModule } from 'expo';
 import * as Location from 'expo-location';
 import { WebView } from 'react-native-webview';
 import { C, ELEVATION, FONT, RADIUS, SPACE, TYPE } from './src/constants/theme';
+import { AccidentSignalDetector } from './src/services/accidentDetection';
 
 type Pt = { lat: number; lng: number };
 type Hazard = { id: string; incident_type: string; severity: string; lat: number; lng: number; radius_m: number };
@@ -159,6 +161,7 @@ type Props = {
   style?: ViewStyle;
   dark?: boolean;
   initialCenter?: Pt;
+  initialOrigin?: PlaceResult;
   destination?: Pt | null;
   onDestinationChange?: (p: Pt, name?: string) => void;
   onRouteSummary?: (summary: RouteSummary | null) => void;
@@ -171,6 +174,8 @@ type Props = {
   selectedRouteIndex?: number;
   vehicleType?: VehicleType;
   nearbyPlaces?: NearbyPlace[];
+  onAccidentDetected?: () => void;
+  accidentDetectionEnabled?: boolean;
 };
 
 const BENGALURU: Pt = { lat: 12.9716, lng: 77.5946 };
@@ -470,6 +475,7 @@ export default function LiveMap({
   style,
   dark = true,
   initialCenter = BENGALURU,
+  initialOrigin,
   destination = null,
   onDestinationChange,
   onRouteSummary,
@@ -482,6 +488,8 @@ export default function LiveMap({
   selectedRouteIndex = 0,
   vehicleType = 'car',
   nearbyPlaces = [],
+  onAccidentDetected,
+  accidentDetectionEnabled = false,
 }: Props) {
   const html = useMemo(() => buildHtml(dark), [dark]);
   const webRef = useRef<any>(null);
@@ -493,8 +501,11 @@ export default function LiveMap({
   const [user, setUser] = useState<Pt | null>(null);
   const [navigationPosition, setNavigationPosition] = useState<Pt | null>(null);
   const [gpsSpeedKmh, setGpsSpeedKmh] = useState<number | null>(null);
+  const [appIsForeground, setAppIsForeground] = useState(AppState.currentState === 'active');
   const [soundAlertsEnabled, setSoundAlertsEnabled] = useState(false);
   const alertPlayer = useAudioPlayer(require('./assets/sounds/navigation-alert.wav'));
+  const accidentDetectedCallbackRef = useRef(onAccidentDetected);
+  accidentDetectedCallbackRef.current = onAccidentDetected;
   const hazardsRef = useRef(hazards);
   const destinationRef = useRef(destination);
   const soundAlertsEnabledRef = useRef(soundAlertsEnabled);
@@ -502,9 +513,9 @@ export default function LiveMap({
   const announcedDestinationRef = useRef<string | null>(null);
   hazardsRef.current = hazards;
   soundAlertsEnabledRef.current = soundAlertsEnabled;
-  const [startMode, setStartMode] = useState<'current' | 'custom'>('current');
-  const [startSelected, setStartSelected] = useState(false);
-  const [startPlace, setStartPlace] = useState<PlaceResult | null>(null);
+  const [startMode, setStartMode] = useState<'current' | 'custom'>(initialOrigin ? 'custom' : 'current');
+  const [startSelected, setStartSelected] = useState(Boolean(initialOrigin));
+  const [startPlace, setStartPlace] = useState<PlaceResult | null>(initialOrigin ?? null);
   const [startQuery, setStartQuery] = useState('');
   const [startSearching, setStartSearching] = useState(false);
   const [dest, setDest] = useState<Pt | null>(destination);
@@ -519,6 +530,13 @@ export default function LiveMap({
   const [error, setError] = useState('');
   const [routePanelDismissed, setRoutePanelDismissed] = useState(false);
 
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setAppIsForeground(state === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
   const playAlertTone = useCallback(() => {
     void alertPlayer.seekTo(0).then(() => alertPlayer.play()).catch((error: unknown) => {
       Alert.alert(
@@ -529,7 +547,7 @@ export default function LiveMap({
   }, [alertPlayer]);
 
   useEffect(() => {
-    alertPlayer.volume = 0.25;
+    alertPlayer.volume = 1;
   }, [alertPlayer]);
 
   const origin = !startSelected
@@ -545,6 +563,12 @@ export default function LiveMap({
       setRoutePanelDismissed(false);
     }
   }, [destination?.lat, destination?.lng]);
+
+  useEffect(() => {
+    setStartMode(initialOrigin ? 'custom' : 'current');
+    setStartSelected(Boolean(initialOrigin));
+    setStartPlace(initialOrigin ?? null);
+  }, [initialOrigin?.lat, initialOrigin?.lng, initialOrigin?.name]);
 
   useEffect(() => {
     announcedHazardsRef.current.clear();
@@ -734,16 +758,82 @@ export default function LiveMap({
   const isActiveNavigation = showSearch && Boolean(dest && chosen);
 
   useEffect(() => {
-    if (Platform.OS === 'web' || !isActiveNavigation) {
+    if (Platform.OS === 'web' || !isActiveNavigation || !appIsForeground) {
       setGpsSpeedKmh(null);
       return;
     }
 
     let active = true;
-    let subscription: Location.LocationSubscription | null = null;
-    void Location.getForegroundPermissionsAsync()
-      .then(async (permission) => {
-        if (permission.status !== 'granted') return;
+    let locationSubscription: Location.LocationSubscription | null = null;
+    let motionSubscription: { remove: () => void } | null = null;
+    let detector: AccidentSignalDetector | null = accidentDetectionEnabled
+      ? new AccidentSignalDetector()
+      : null;
+
+    async function startMonitoring() {
+      try {
+        const permission = accidentDetectionEnabled
+          ? await Location.requestForegroundPermissionsAsync()
+          : await Location.getForegroundPermissionsAsync();
+        if (!active) return;
+        if (permission.status !== 'granted') {
+          if (accidentDetectionEnabled) {
+            Alert.alert(
+              'Accident detection unavailable',
+              'Allow location access to use GPS-assisted accident detection during navigation.',
+            );
+          }
+          return;
+        }
+
+        if (accidentDetectionEnabled) {
+          try {
+            if (!requireOptionalNativeModule('ExponentDeviceMotion')) {
+              detector = null;
+              Alert.alert(
+                'Accident detection unavailable',
+                'This installed app build does not include motion-sensor support. Build and install a new version to enable accident detection.',
+              );
+            } else {
+              const sensors = await import('expo-sensors/build/DeviceMotion');
+              if (!active) return;
+              const motionAvailable = await sensors.default.isAvailableAsync();
+              if (!active) return;
+              if (!motionAvailable) {
+                detector = null;
+                Alert.alert(
+                  'Accident detection unavailable',
+                  'This device does not provide the motion sensors required for crash detection.',
+                );
+              } else {
+                sensors.default.setUpdateInterval(100);
+                motionSubscription = sensors.default.addListener((sample) => {
+                  if (active && detector?.addMotionSample(sample)) {
+                    accidentDetectedCallbackRef.current?.();
+                  }
+                });
+              }
+            }
+          } catch (error) {
+            motionSubscription?.remove();
+            motionSubscription = null;
+            detector = null;
+            if (active) {
+              const errorMessage = error instanceof Error ? error.message : null;
+              const missingNativeModule = errorMessage?.includes('ExponentDeviceMotion')
+                || errorMessage?.includes('Cannot find native module');
+              Alert.alert(
+                'Accident detection unavailable',
+                missingNativeModule
+                  ? 'This installed app build does not include motion-sensor support. Build and install a new version to enable accident detection.'
+                  : errorMessage
+                    ? `Could not start motion monitoring: ${errorMessage}`
+                    : 'Could not start motion monitoring. Update the app build and try again.',
+              );
+            }
+          }
+        }
+
         const watcher = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.BestForNavigation,
@@ -753,30 +843,41 @@ export default function LiveMap({
           ({ coords }) => {
             if (!active) return;
             const speedMps = coords.speed;
-            setGpsSpeedKmh(
-              typeof speedMps === 'number' && Number.isFinite(speedMps) && speedMps >= 0
-                ? Math.round(speedMps * 3.6)
-                : null,
-            );
+            if (typeof speedMps !== 'number' || !Number.isFinite(speedMps) || speedMps < 0) {
+              setGpsSpeedKmh(null);
+              return;
+            }
+            const speedKmh = speedMps * 3.6;
+            setGpsSpeedKmh(Math.round(speedKmh));
+            if (detector?.addGpsSpeedKmh(speedKmh)) {
+              accidentDetectedCallbackRef.current?.();
+            }
           },
         );
-        if (active) subscription = watcher;
+        if (active) locationSubscription = watcher;
         else watcher.remove();
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
+        motionSubscription?.remove();
+        motionSubscription = null;
         if (active) {
           Alert.alert(
-            'GPS speed unavailable',
-            error instanceof Error ? error.message : 'Could not read speed from the phone GPS.',
+            accidentDetectionEnabled ? 'Accident detection unavailable' : 'GPS speed unavailable',
+            error instanceof Error
+              ? `Could not start GPS monitoring: ${error.message}`
+              : 'Could not start GPS monitoring. Check location access and try again.',
           );
         }
-      });
+      }
+    }
+
+    void startMonitoring();
 
     return () => {
       active = false;
-      subscription?.remove();
+      locationSubscription?.remove();
+      motionSubscription?.remove();
     };
-  }, [dest?.lat, dest?.lng, isActiveNavigation]);
+  }, [accidentDetectionEnabled, appIsForeground, dest?.lat, dest?.lng, isActiveNavigation]);
 
   useEffect(() => {
     if (!dest || !chosenSteps?.length || Platform.OS === 'web') {
