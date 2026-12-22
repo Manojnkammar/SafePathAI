@@ -9,6 +9,7 @@ web-build/
 node_modules/
 .venv/
 .env
+backend/.env.example
 __pycache__/
 *.db
 
@@ -21,3 +22,7 @@ node_modules/
 
 # Android Gradle build caches
 **/.gradle/
+
+backend/.venv/
+backend/media/
+*.bak
